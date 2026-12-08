@@ -8,11 +8,11 @@
     "color": "차콜",
     "material": null,
     "details": "미디움 기장, 자수",
-    "closet_verdict": "질문 필요",
+    "closet_verdict": "비추천 (예산 초과)",
     "my_verdict": "비추천",
     "evidence_items": null,
     "reason": "골반 넓어보일 것 같음, 애매한 기장과 자수 디테일",
-    "question": "소재가 뭐예요?"
+    "question": null
   },
   {
     "id": "T02",
@@ -99,7 +99,7 @@
     "material": null,
     "details": "스트라이프, 오프숄더, 헨리넥",
     "closet_verdict": "질문 필요",
-    "my_verdict": "질문필요",
+    "my_verdict": "질문 필요",
     "evidence_items": [],
     "reason": "기본템으로 손이 자주 갈 지 판단 필요",
     "question": "소재가 뭐예요?"
