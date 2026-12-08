@@ -1,0 +1,6 @@
+{
+  "monthly_budget": 120000,
+  "spent": 60000,
+  "remaining": 60000,
+  "rule": "가격(price)이 남은 예산(remaining)보다 크면 예산 초과"
+}

@@ -1,0 +1,498 @@
+[
+  {
+    "id": "00",
+    "category": "하의",
+    "subtype": "와이드 스웨트 팬츠",
+    "color": "검정",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 밴딩+스트링, 옆 스트랩, 핀턱",
+    "wear_frequency": "옛날에는 자주, 요즘은 X",
+    "similar_items": [
+      "09",
+      "03"
+    ]
+  },
+  {
+    "id": "01",
+    "category": "하의",
+    "subtype": "스웨트 팬츠",
+    "color": "회색",
+    "seasons": [
+      "봄",
+      "여름",
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 밴딩+스트링, 패치 장식",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "06"
+    ]
+  },
+  {
+    "id": "02",
+    "category": "하의",
+    "subtype": "레이어드 스커트 팬츠",
+    "color": "검정",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 스커트 레이어드",
+    "wear_frequency": "자주",
+    "similar_items": []
+  },
+  {
+    "id": "03",
+    "category": "하의",
+    "subtype": "트랙 팬츠",
+    "color": "검정",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "나일론",
+    "details": "와이드, 흰색 파이핑",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "00"
+    ]
+  },
+  {
+    "id": "04",
+    "category": "하의",
+    "subtype": "청바지",
+    "color": "연청",
+    "seasons": [
+      "봄",
+      "여름",
+      "가을",
+      "겨울"
+    ],
+    "material": "데님",
+    "details": "와이드, 워싱, 옆 포켓",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "07"
+    ]
+  },
+  {
+    "id": "05",
+    "category": "하의",
+    "subtype": "청바지",
+    "color": "진청",
+    "seasons": [
+      "봄",
+      "여름",
+      "가을",
+      "겨울"
+    ],
+    "material": "데님",
+    "details": "와이드, 스티치",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "04",
+      "07"
+    ]
+  },
+  {
+    "id": "06",
+    "category": "하의",
+    "subtype": "스웨트 팬츠",
+    "color": "연회색",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 밴딩",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "01"
+    ]
+  },
+  {
+    "id": "07",
+    "category": "하의",
+    "subtype": "청바지",
+    "color": "중청",
+    "seasons": [
+      "봄",
+      "여름",
+      "가을",
+      "겨울"
+    ],
+    "material": "데님",
+    "details": "와이드 스트레이트, 워싱",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "04"
+    ]
+  },
+  {
+    "id": "08",
+    "category": "하의",
+    "subtype": "스웨트 팬츠",
+    "color": "네이비",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 별 패치, 밑단 스트링",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "09"
+    ]
+  },
+  {
+    "id": "09",
+    "category": "하의",
+    "subtype": "스웨트 팬츠",
+    "color": "차콜",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "와이드, 자수, 밑단 스트링",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "00",
+      "08"
+    ]
+  },
+  {
+    "id": "10",
+    "category": "아우터",
+    "subtype": "숏패딩",
+    "color": "검정",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "나일론(유광)",
+    "details": "크롭, 하이넥",
+    "wear_frequency": "가끔",
+    "similar_items": [
+      "13"
+    ]
+  },
+  {
+    "id": "11",
+    "category": "아우터",
+    "subtype": "플리스 재킷",
+    "color": "아이보리",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "뽀글이(추정)",
+    "details": "크롭, 카라, 떡볶이 단추",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "15"
+    ]
+  },
+  {
+    "id": "12",
+    "category": "아우터",
+    "subtype": "스웨이드 재킷",
+    "color": "검정",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "스웨이드",
+    "details": "퍼 카라, 벨트 장식",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "19",
+      "16",
+      "17"
+    ]
+  },
+  {
+    "id": "13",
+    "category": "아우터",
+    "subtype": "후드 패딩",
+    "color": "검정",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "나일론",
+    "details": "후드, 기본 기장, 밑단 스트링",
+    "wear_frequency": "가끔",
+    "similar_items": [
+      "10",
+      "14"
+    ]
+  },
+  {
+    "id": "14",
+    "category": "아우터",
+    "subtype": "후드 숏패딩",
+    "color": "퍼플",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "나일론",
+    "details": "크롭, 후드, 퍼 트리밍, 시보리 소매",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "10",
+      "13"
+    ]
+  },
+  {
+    "id": "15",
+    "category": "아우터",
+    "subtype": "무스탕",
+    "color": "아이보리",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "스웨이드+퍼(추정)",
+    "details": "크롭, 퍼 카라",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "11",
+      "19"
+    ]
+  },
+  {
+    "id": "16",
+    "category": "아우터",
+    "subtype": "스웨이드 라이더 재킷",
+    "color": "연브라운",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "스웨이드",
+    "details": "스탠드 카라, 지퍼",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "17",
+      "12"
+    ]
+  },
+  {
+    "id": "17",
+    "category": "아우터",
+    "subtype": "스웨이드 재킷",
+    "color": "브라운",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "스웨이드",
+    "details": "보아 카라, 큰 플랩 포켓",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "16",
+      "12"
+    ]
+  },
+  {
+    "id": "18",
+    "category": "아우터",
+    "subtype": "트랙 재킷",
+    "color": "회색·차콜",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "면(추정)",
+    "details": "스탠드 넥, 삼선, 캥거루 포켓",
+    "wear_frequency": "옛날에 자주 지금은 X",
+    "similar_items": [
+      "20",
+      "23"
+    ]
+  },
+  {
+    "id": "19",
+    "category": "아우터",
+    "subtype": "무스탕",
+    "color": "검정",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "레더+퍼(추정)",
+    "details": "크롭, 퍼 카라, 비대칭 지퍼",
+    "wear_frequency": "가끔",
+    "similar_items": [
+      "15",
+      "12"
+    ]
+  },
+  {
+    "id": "20",
+    "category": "상의",
+    "subtype": "플리스 집업",
+    "color": "검정",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "플리스",
+    "details": "하이넥, 지퍼",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "18",
+      "23"
+    ]
+  },
+  {
+    "id": "21",
+    "category": "상의",
+    "subtype": "후드티",
+    "color": "올리브",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "와플",
+    "details": "정핏, 후드, 엄지 구멍",
+    "wear_frequency": "가끔",
+    "similar_items": [
+      "25",
+      "26"
+    ]
+  },
+  {
+    "id": "22",
+    "category": "상의",
+    "subtype": "후드집업",
+    "color": "회색",
+    "seasons": [
+      "봄",
+      "여름",
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "크롭, 투웨이 지퍼",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "29",
+      "28"
+    ]
+  },
+  {
+    "id": "23",
+    "category": "상의",
+    "subtype": "후드집업",
+    "color": "아이보리 스트라이프",
+    "seasons": [
+      "봄",
+      "가을"
+    ],
+    "material": "면",
+    "details": "정핏, 투웨이 지퍼, 엄지 구멍",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "20",
+      "18"
+    ]
+  },
+  {
+    "id": "24",
+    "category": "상의",
+    "subtype": "맨투맨",
+    "color": "검정",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면, 기모",
+    "details": "라운드넥, 로고 자수, 오버핏",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": []
+  },
+  {
+    "id": "25",
+    "category": "상의",
+    "subtype": "후드티",
+    "color": "핑크",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면, 기모",
+    "details": "큰 그래픽 프린트",
+    "wear_frequency": "거의 안 입음",
+    "similar_items": [
+      "26",
+      "21"
+    ]
+  },
+  {
+    "id": "26",
+    "category": "상의",
+    "subtype": "후드티",
+    "color": "베이지",
+    "seasons": [
+      "가을"
+    ],
+    "material": "면, 기모",
+    "details": "작은 로고 자수, 정핏",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "25",
+      "21"
+    ]
+  },
+  {
+    "id": "27",
+    "category": "상의",
+    "subtype": "플리스 하프버튼",
+    "color": "아이보리",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "플리스",
+    "details": "스탠드 넥, 하프 버튼, 포켓, 오버핏",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "28"
+    ]
+  },
+  {
+    "id": "28",
+    "category": "상의",
+    "subtype": "플리스 아노락 후드",
+    "color": "회색(후드 연두)",
+    "seasons": [
+      "겨울"
+    ],
+    "material": "플리스,나일론(후드)",
+    "details": "하프 버튼, 후드, 포켓, 스트링",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "27",
+      "22"
+    ]
+  },
+  {
+    "id": "29",
+    "category": "상의",
+    "subtype": "후드집업",
+    "color": "버건디",
+    "seasons": [
+      "가을",
+      "겨울"
+    ],
+    "material": "면(추정)",
+    "details": "넘버 패치, 지퍼, 세미크롭",
+    "wear_frequency": "자주",
+    "similar_items": [
+      "22"
+    ]
+  }
+]
