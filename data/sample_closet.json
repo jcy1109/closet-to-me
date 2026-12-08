@@ -1,0 +1,32 @@
+[
+  {
+    "id": 1,
+    "category": "상의",
+    "subtype": "니트",
+    "color": "아이보리",
+    "seasons": ["가을", "겨울"],
+    "material": "울",
+    "details": "라운드넥",
+    "wear_frequency": "자주"
+  },
+  {
+    "id": 2,
+    "category": "하의",
+    "subtype": "청바지",
+    "color": "연청",
+    "seasons": ["봄", "가을"],
+    "material": "데님",
+    "details": null,
+    "wear_frequency": "가끔"
+  },
+  {
+    "id": 3,
+    "category": "아우터",
+    "subtype": "트렌치코트",
+    "color": "베이지",
+    "seasons": [],
+    "material": null,
+    "details": "벨트",
+    "wear_frequency": null
+  }
+]
