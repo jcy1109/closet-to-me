@@ -52,76 +52,89 @@ def short(items: list[str]) -> str:
     return shown + (f" 외 {more}벌" if more > 0 else "")
 
 
-def main() -> None:
-    show_all = "--all" in sys.argv  # 명령어 뒤에 --all 을 붙였는지
+def evaluate(agent, answers: list[dict]) -> list[dict]:
+    """에이전트로 상품을 하나씩 돌리고, 상품마다 채점 결과를 딕셔너리로 모읍니다.
 
-    closet = load_closet(DATA / "test_closet.json")
-    budget = json.loads((DATA / "test_budget.json").read_text(encoding="utf-8"))
-    answers = json.loads((DATA / "test_answers.json").read_text(encoding="utf-8"))
-    agent = ClosetAgent(closet, budget)  # ask_user 없음 → 질문하면 '질문 필요'로 멈춤
-
-    rows, wrong = [], []
-    verdict_ok = 0
-    q_total = q_asked_ok = q_what_ok = 0
-    ev_rows = []  # (번호, 정답 근거, 에이전트 근거, 통과?, 더 고른 개수)
-
+    화면 출력과 따로 떼어 두어서, 다른 버전의 에이전트와 비교할 때도 씁니다.
+    """
+    records = []
     for ans in answers:
         result = agent.run(Product.from_dict(ans))
         expected = verdict_word(ans["closet_verdict"])
-        ok = result.verdict == expected
-        verdict_ok += ok  # True는 1, False는 0으로 더해집니다
+        rec = {"ans": ans, "result": result, "expected": expected,
+               "verdict_ok": result.verdict == expected,
+               "question": None, "evidence": None}
 
-        note = ""
         if expected == "질문 필요":
-            q_total += 1
             want = asked_fields(ans["question"])
             got = set(result.asked_fields)
-            asked = bool(got)
-            q_asked_ok += asked
-            same_what = asked and got == want
-            q_what_ok += same_what
-            note = f"질문 {'O' if asked else 'X'}, 내용 {'O' if same_what else 'X'}"
-            ok = ok and same_what
+            rec["question"] = {"asked": bool(got), "same_what": bool(got) and got == want}
 
-        # 근거 옷 채점 (정답이 보류·비추천일 때만)
-        if expected in ("보류", "비추천") and ans["evidence_items"] is not None:
+        # 근거 옷 채점: 정답이 보류·비추천이고, 에이전트가 예산 초과로 멈추지 않았을 때만.
+        # (예산을 먼저 보고 멈추는 건 설계대로라, 옷장을 안 본 상품은 채점하지 않음)
+        stopped_at_budget = "예산 초과" in result.label
+        if (expected in ("보류", "비추천") and ans["evidence_items"] is not None
+                and not stopped_at_budget):
             want = set(ans["evidence_items"])
             got = result.evidence_items
-            passed = want <= set(got)   # <= : 왼쪽 집합이 오른쪽에 모두 들어 있나
-            extra = len(set(got) - want)  # - : 왼쪽에만 있는 것
-            ev_rows.append((ans["id"], ans["evidence_items"], got, passed, extra))
+            rec["evidence"] = {
+                "passed": want <= set(got),     # <= : 왼쪽 집합이 오른쪽에 모두 들어 있나
+                "extra": len(set(got) - want),  # - : 왼쪽에만 있는 것
+            }
 
-        rows.append((ans["id"], ans["closet_verdict"], result.label, ok, note))
-        if not ok or show_all:
-            wrong.append((ans, result, ok))
+        # 최종 O/X: 판정이 맞고, 질문 필요 상품이면 물은 내용까지 맞아야 O
+        rec["ok"] = rec["verdict_ok"] and (rec["question"] is None or rec["question"]["same_what"])
+        records.append(rec)
+    return records
+
+
+def load_test_agent() -> tuple[ClosetAgent, list[dict]]:
+    """테스트 옷장·예산으로 에이전트를 만들고, 정답표를 읽어 돌려줍니다."""
+    closet = load_closet(DATA / "test_closet.json")
+    budget = json.loads((DATA / "test_budget.json").read_text(encoding="utf-8"))
+    answers = json.loads((DATA / "test_answers.json").read_text(encoding="utf-8"))
+    return ClosetAgent(closet, budget), answers  # ask_user 없음 → 질문하면 '질문 필요'로 멈춤
+
+
+def main() -> None:
+    show_all = "--all" in sys.argv  # 명령어 뒤에 --all 을 붙였는지
+    agent, answers = load_test_agent()
+    records = evaluate(agent, answers)
 
     # ── 결과표 ──
     print("=" * 70)
     print(f"{'번호':<5}{'정답':<16}{'에이전트':<22}{'결과':<5}질문")
     print("-" * 70)
-    for id_, exp, got, ok, note in rows:
-        print(f"{id_:<6}{exp:<16}{got:<24}{'O' if ok else 'X':<5}{note}")
+    for r in records:
+        q = r["question"]
+        note = f"질문 {'O' if q['asked'] else 'X'}, 내용 {'O' if q['same_what'] else 'X'}" if q else ""
+        print(f"{r['ans']['id']:<6}{r['ans']['closet_verdict']:<16}{r['result'].label:<24}"
+              f"{'O' if r['ok'] else 'X':<5}{note}")
     print("=" * 70)
-    print(f"판정 맞음: {verdict_ok} / {len(answers)}")
-    print(f"질문 필요 상품 {q_total}개 중: 질문함 {q_asked_ok}개, 물은 내용 일치 {q_what_ok}개")
+    qs = [r["question"] for r in records if r["question"]]
+    print(f"판정 맞음: {sum(r['verdict_ok'] for r in records)} / {len(records)}")
+    print(f"질문 필요 상품 {len(qs)}개 중: 질문함 {sum(q['asked'] for q in qs)}개, "
+          f"물은 내용 일치 {sum(q['same_what'] for q in qs)}개")
 
     # ── 근거 옷 표 ──
-    print(f"\n### 근거 옷 (정답이 보류·비추천인 상품, 에이전트 근거는 비슷한 순서 {SHOW_EVIDENCE}벌까지)")
+    ev = [r for r in records if r["evidence"]]
+    print(f"\n### 근거 옷 (정답이 보류·비추천, 예산 초과로 멈춘 상품 제외, "
+          f"에이전트 근거는 비슷한 순서 {SHOW_EVIDENCE}벌까지)")
     print(f"{'번호':<5}{'정답 근거':<14}{'에이전트 근거':<20}{'결과':<5}더 고른 옷")
-    for id_, want, got, passed, extra in ev_rows:
-        print(f"{id_:<6}{', '.join(want) or '없음':<16}{short(got):<24}"
-              f"{'O' if passed else 'X':<6}{extra}벌")
-    ev_pass = sum(1 for r in ev_rows if r[3])  # sum(1 for ...): 조건 맞는 개수 세기
-    print(f"근거 옷 통과: {ev_pass} / {len(ev_rows)}, 정답보다 더 고른 옷 합계: "
-          f"{sum(r[4] for r in ev_rows)}벌 (보고용, 실패 아님)")
+    for r in ev:
+        print(f"{r['ans']['id']:<6}{', '.join(r['ans']['evidence_items']) or '없음':<16}"
+              f"{short(r['result'].evidence_items):<24}"
+              f"{'O' if r['evidence']['passed'] else 'X':<6}{r['evidence']['extra']}벌")
+    print(f"근거 옷 통과: {sum(r['evidence']['passed'] for r in ev)} / {len(ev)}, "
+          f"정답보다 더 고른 옷 합계: {sum(r['evidence']['extra'] for r in ev)}벌 (보고용, 실패 아님)")
 
-    # ── 틀린 상품의 결정 기록 ──
-    if wrong:
-        title = "결정 기록" if show_all else "틀린 상품의 결정 기록"
-        print(f"\n### {title}")
-    for ans, result, ok in wrong:
-        mark = "" if ok else " ✗"
-        print(f"\n[{ans['id']}]{mark} {ans['name']}  — 정답: {ans['closet_verdict']}"
+    # ── 결정 기록 ──
+    shown = [r for r in records if show_all or not r["ok"]]
+    if shown:
+        print(f"\n### {'결정 기록' if show_all else '틀린 상품의 결정 기록'}")
+    for r in shown:
+        ans, result = r["ans"], r["result"]
+        print(f"\n[{ans['id']}]{'' if r['ok'] else ' ✗'} {ans['name']}  — 정답: {ans['closet_verdict']}"
               f" (근거 옷 {ans['evidence_items']}, 질문 {ans['question']!r})")
         print(f"  에이전트: {result.label}, 근거 옷 [{short(result.evidence_items)}], 질문 {result.question!r}")
         for i, step in enumerate(result.log, start=1):  # enumerate: 순번과 값을 같이 꺼냄

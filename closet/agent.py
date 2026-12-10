@@ -152,10 +152,10 @@ class ClosetAgent:
             same = notes["comparison"]["same"]
             ids = notes["comparison"]["ranked"]  # 가장 비슷한 옷부터
             if same:
-                return DECIDE, "거의 같은 옷이 이미 있음", Result(
-                    verdict="비추천", label="비추천 (거의 같은 옷 있음)",
-                    evidence_items=[i for i in ids if i in {c.id for c in same}])
-            return DECIDE, "비슷한 옷은 있지만 색·소재·디테일 중 다른 점이 있음", Result(
+                # 근거는 '거의 같은 옷'만이 아니라 비슷한 옷 전체 (거의 같은 옷이 앞쪽)
+                return DECIDE, "같은 디자인(종류·무늬·주 소재가 같음)의 옷이 이미 있음", Result(
+                    verdict="비추천", label="비추천 (거의 같은 옷 있음)", evidence_items=ids)
+            return DECIDE, "비슷한 옷은 있지만 소재·무늬·디테일이 다름 (색은 따지지 않음)", Result(
                 verdict="보류", label="보류", evidence_items=ids)
 
         # 3-나) 비슷한 옷이 없음 → 코디 조합 세기 길
@@ -188,7 +188,9 @@ class ClosetAgent:
         if action == FIND_SIMILAR:
             notes["candidates"] = self._find_similar(p)
             if not notes["candidates"]:
-                return f"'{rules.type_group(p.subtype) or p.subtype}' 묶음에서 비슷한 옷 없음"
+                group = rules.type_group(p.subtype) or p.subtype
+                kind = rules.hood_kind(p.subtype, p.material, p.details) if group == "후드티" else None
+                return f"'{kind or group}' 종류에서 비슷한 옷 없음"
             desc = ", ".join(f"{c.id}번({c.color} {c.subtype})" for c in notes["candidates"])
             return f"비슷한 옷 후보: {desc}"
 
@@ -222,6 +224,7 @@ class ClosetAgent:
         category = rules.guess_category(p.subtype)
         group = rules.type_group(p.subtype)
         p_fits = rules.fit_set(p.details)
+        p_tags = (p.subtype, p.material, p.details)
         found = []
         for item in self.closet:
             # 세부 종류가 "확인 필요"이거나 빈칸인 옷은 정보가 불확실해서 뺍니다.
@@ -230,6 +233,10 @@ class ClosetAgent:
             if item.category != category:
                 continue
             if group is None or rules.type_group(item.subtype) != group:
+                continue
+            # 규칙 A: 같은 묶음이라도 더 잘게 나눈 종류가 다르면 뺍니다.
+            # 예: 얇은 후드 티셔츠 vs 도톰한 스웻 후드티
+            if not rules.same_kind(group, p_tags, (item.subtype, item.material, item.details)):
                 continue
             # 둘 다 핏이 적혀 있는데 겹치는 핏이 없으면 다른 옷으로 봅니다.
             # 예: 슬림 청바지 vs 와이드 청바지
@@ -240,36 +247,45 @@ class ClosetAgent:
         return found
 
     def _compare(self, p: Product, candidates: list[ClothingItem]) -> dict:
-        """후보 하나하나와 색·소재·디테일을 비교합니다.
+        """후보 하나하나와 무늬·소재·디테일을 비교합니다. (규칙 B)
 
-        '거의 같음' = 색이 같고, 주 소재가 같고, 상품에만 있는 디테일이 없음.
+        '거의 같은 옷' = 같은 종류(찾기에서 이미 확인) + 무늬가 같음
+                         + 주 소재가 같음 + 상품에만 있는 '큰 디테일'이 없음.
+        색은 달라도 됩니다. ("같은 디자인이면 색만 달라도 같은 옷")
+        크롭 기장, 패치, 지퍼 같은 작은 차이와 두께·안감 같은 소재 정보는 무시합니다.
         """
-        p_colors = rules.color_set(p.color)
         p_mat = rules.main_material(p.material)
-        p_parts = rules.detail_parts(p.details)
+        p_pat = rules.pattern_set(p.color, p.details)
+        p_parts = [d for d in rules.detail_parts(p.details) if rules.is_design_detail(d)]
+        p_colors = rules.color_set(p.color)
         same, lines = [], []
-        scores = {}  # 번호 → 다른 점 개수 (적을수록 더 비슷함)
+        scores = {}  # 번호 → 순서 점수 (작을수록 더 비슷함)
         for c in candidates:
             diffs = []
-            if not (p_colors & rules.color_set(c.color)):
-                diffs.append(f"색 다름({p.color} vs {c.color})")
+            c_pat = rules.pattern_set(c.color, c.details)
+            if p_pat != c_pat:
+                diffs.append(f"무늬 다름({'·'.join(sorted(p_pat)) or '없음'} vs "
+                             f"{'·'.join(sorted(c_pat)) or '없음'})")
             c_mat = rules.main_material(c.material)
             if p_mat and c_mat and p_mat != c_mat:
                 diffs.append(f"소재 다름({p_mat} vs {c_mat})")
             c_parts = rules.detail_parts(c.details)
-            # 리스트 컴프리헨션: 내 옷 어디에도 없는 상품 디테일만 모으기
+            # 리스트 컴프리헨션: 내 옷 어디에도 없는 상품의 '큰 디테일'만 모으기
             new_parts = [d for d in p_parts if not any(rules.same_detail(d, x) for x in c_parts)]
             if new_parts:
-                diffs.append(f"새 디테일({', '.join(new_parts)})")
-            # 다른 점 개수: 색 다름 1 + 소재 다름 1 + 새 디테일 조각 수
-            scores[c.id] = (len(diffs) - (1 if new_parts else 0)) + len(new_parts)
+                diffs.append(f"다른 디테일({', '.join(new_parts)})")
+            color_note = "" if p_colors & rules.color_set(c.color) else f" (색은 다름: {c.color})"
+            # 순서 점수: 무늬·소재 다름 각 1 + 다른 디테일 조각 수 + 색 다름 0.5(순서용)
+            scores[c.id] = ((len(diffs) - (1 if new_parts else 0)) + len(new_parts)
+                            + (0.5 if color_note else 0))
             if diffs:
-                lines.append(f"{c.id}번: " + ", ".join(diffs))
+                lines.append(f"{c.id}번: " + ", ".join(diffs) + color_note)
             else:
                 same.append(c)
-                lines.append(f"{c.id}번: 색·소재·디테일 거의 같음")
-        # sorted: 다른 점이 적은 순서로 줄 세우기 (같으면 원래 순서 유지)
-        ranked = sorted(scores, key=lambda i: scores[i])
+                lines.append(f"{c.id}번: 같은 디자인{color_note}")
+        same_ids = {c.id for c in same}
+        # 거의 같은 옷이 먼저, 그다음 점수가 작은 순서 (튜플은 앞 칸부터 비교됨)
+        ranked = sorted(scores, key=lambda i: (i not in same_ids, scores[i]))
         return {"same": same, "ranked": ranked, "text": " / ".join(lines)}
 
     def _count_outfits(self, p: Product) -> tuple[int, str]:

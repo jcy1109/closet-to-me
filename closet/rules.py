@@ -238,3 +238,88 @@ QUESTIONS = {
 
 # 옷장에서 이 세부 종류가 적힌 옷은 정보가 불확실하니 비슷한 옷 찾기에서 뺍니다.
 UNSURE_SUBTYPES = {"확인 필요", ""}
+
+
+# ─────────────────────────────────────────────
+# 8. 후드 종류 나누기 (규칙 A)
+#    "모자 달린 얇은 티셔츠"(후드 티셔츠)와 "도톰한 스웻형 후드티"는 다른 종류.
+# ─────────────────────────────────────────────
+THICK_WORDS = ["기모", "도톰", "두꺼", "쭈리", "와플", "플리스", "후리스", "스웻", "스웨트"]
+THIN_WORDS = ["얇", "시스루", "레이스", "붙는", "핏함", "슬림"]
+
+
+def hood_kind(subtype: Optional[str], material: Optional[str],
+              details: Optional[str]) -> Optional[str]:
+    """후드 종류를 '후드 티셔츠' 또는 '스웻 후드티'로 나눕니다. 모르면 None.
+
+    단서는 아래 순서로, 먼저 결정되는 것을 씁니다. (상품 이름은 쓰지 않음)
+      ① 세부 종류에 "티셔츠"/"tee"가 함께 적혀 있으면 → 후드 티셔츠
+      ② 소재·디테일에 두께 단어가 있으면 → 도톰(스웻) / 얇음(티셔츠)
+      ③ 그래도 모르면 주 소재: 면이면 스웻, 면이 아니면 후드 티셔츠
+    """
+    sub = (subtype or "").lower()
+    if "티셔츠" in sub or "tee" in sub:
+        return "후드 티셔츠"
+    text = f"{material or ''} {details or ''}"
+    if any(w in text for w in THICK_WORDS):
+        return "스웻 후드티"
+    if any(w in text for w in THIN_WORDS):
+        return "후드 티셔츠"
+    mat = main_material(material)
+    if mat is None:
+        return None  # 단서 없음 → 나누지 않음 (소재를 물어볼 길로 감)
+    return "스웻 후드티" if mat == "면" else "후드 티셔츠"
+
+
+def same_kind(group: Optional[str], a: tuple, b: tuple) -> bool:
+    """같은 종류 묶음 안에서 더 잘게 나눠도 같은 종류인지.
+
+    a, b: (세부 종류, 소재, 디테일). 지금은 후드티 묶음만 더 나눕니다.
+    한쪽이라도 모르면(None) 같은 종류로 봅니다.
+    """
+    if group != "후드티":
+        return True
+    ka, kb = hood_kind(*a), hood_kind(*b)  # *a: 튜플을 풀어서 칸마다 넣기
+    return ka is None or kb is None or ka == kb
+
+
+# ─────────────────────────────────────────────
+# 9. 무늬와 '작은 차이' (규칙 B)
+#    "같은 디자인이면 색만 달라도 같은 옷"
+# ─────────────────────────────────────────────
+PATTERN_WORDS = {
+    "체크": ["체크"], "스트라이프": ["스트라이프", "줄무늬"], "플라워": ["플라워", "꽃"],
+    "그래픽": ["그래픽", "프린트"], "도트": ["도트", "땡땡이"], "레오파드": ["레오파드", "호피"],
+}
+GENERIC_PATTERN_WORDS = ["무늬", "패턴"]  # 어떤 무늬인지 안 적혀 있을 때
+
+
+def pattern_set(*texts: Optional[str]) -> set[str]:
+    """색·디테일 글자에서 무늬 종류를 뽑습니다. 무늬가 없으면 빈 집합.
+
+    *texts: 글자를 몇 개든 받을 수 있다는 뜻. 예: pattern_set(color, details)
+    "체크 패턴"처럼 구체적인 무늬가 있으면 '패턴' 같은 일반 단어는 무시합니다.
+    """
+    text = " ".join(t for t in texts if t)
+    found = {kind for kind, words in PATTERN_WORDS.items() if any(w in text for w in words)}
+    if not found and any(w in text for w in GENERIC_PATTERN_WORDS):
+        found.add("무늬")
+    return found
+
+
+# 디자인이 달라졌다고 보지 않는 작은 차이 (크롭 기장, 패치, 지퍼 종류 등)
+SMALL_DETAIL_WORDS = ["크롭", "기장", "패치", "로고", "자수", "지퍼", "단추", "포켓", "스트링"]
+# 디자인이 아니라 소재 정보로 보는 것 (두께, 안감, 신축성)
+MATERIAL_INFO_WORDS = ["두께", "안감", "신축", "스판", "기모"]
+
+
+def is_design_detail(part: str) -> bool:
+    """디테일 조각 하나가 '디자인을 바꾸는 큰 디테일'인지.
+
+    작은 차이, 소재 정보, 무늬(따로 비교함)는 큰 디테일이 아닙니다.
+    """
+    if any(w in part for w in SMALL_DETAIL_WORDS + MATERIAL_INFO_WORDS):
+        return False
+    if pattern_set(part):
+        return False
+    return True
