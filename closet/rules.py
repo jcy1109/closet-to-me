@@ -324,7 +324,9 @@ def big_details(details: Optional[str]) -> list[str]:
     """디테일 글자에서 '큰 디테일' 단어를 뽑습니다. 예: "체크 패턴, 시스루" → ["시스루"]"""
     if not details:
         return []
-    return [w for words in BIG_DETAIL_WORDS.values() for w in words if w in details]
+    # "지퍼" 안의 "퍼"를 털(퍼)로 잘못 세지 않도록, 지퍼라는 말을 먼저 지웁니다.
+    text = details.replace("지퍼", "")
+    return [w for words in BIG_DETAIL_WORDS.values() for w in words if w in text]
     # ↑ 이중 for 컴프리헨션: 묶음마다, 그 안의 단어마다 돌면서 글자에 있는 것만 모음
 
 

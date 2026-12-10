@@ -257,7 +257,8 @@ class ClosetAgent:
     def _compare(self, p: Product, candidates: list[ClothingItem]) -> dict:
         """후보 하나하나와의 '큰 차이' 개수를 셉니다. (규칙 C)
 
-        큰 차이 = 무늬 다름(1) + 주 소재 다름(1) + 상품에만 있는 큰 디테일(하나마다 1)
+        큰 차이 = 무늬 다름(1) + 주 소재 다름(1)
+                  + 한쪽에만 있는 큰 디테일(상품 쪽, 내 옷 쪽 모두 하나마다 1)
           (종류는 찾기 단계에서 이미 같은 것만 남겼으므로 여기서는 0)
           0개 → 거의 같은 옷,  1개 → 비슷하지만 다름,  2개 이상 → 다른 옷(후보에서 뺌)
         색은 세지 않습니다. 작은 차이(크롭·패치·지퍼·기장 등)도 세지 않습니다.
@@ -278,8 +279,9 @@ class ClosetAgent:
             if p_mat and c_mat and p_mat != c_mat:
                 diffs.append(f"소재({p_mat} vs {c_mat})")
             c_big = rules.big_details(c.details)
-            # 내 옷에는 없는, 상품에만 있는 큰 디테일을 하나씩 셉니다
-            diffs += [f"큰 디테일({w})" for w in p_big if w not in c_big]
+            # 다른 점은 양쪽에서 셉니다: 상품에만 있는 것 + 내 옷에만 있는 것
+            diffs += [f"상품에만 있는 큰 디테일({w})" for w in p_big if w not in c_big]
+            diffs += [f"내 옷에만 있는 큰 디테일({w})" for w in c_big if w not in p_big]
             counts[c.id] = len(diffs)
             color_diff[c.id] = not (p_colors & rules.color_set(c.color))
             verdict = {0: "거의 같음", 1: "비슷하지만 다름"}.get(len(diffs), "다른 옷 → 뺌")
