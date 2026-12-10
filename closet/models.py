@@ -31,7 +31,8 @@ class ClothingItem:
     Optional[str] = None  →  "글자가 들어가도 되고, 없으면 None(빈칸)"이라는 뜻.
     """
 
-    id: int                               # 번호 (필수)
+    # 번호는 "00", "01"처럼 글자로 받습니다. (숫자로 받으면 "00"의 앞 0이 사라져서)
+    id: str                               # 번호 (필수)
     category: Optional[str] = None        # 대분류   예: 상의, 하의, 아우터
     subtype: Optional[str] = None         # 세부 종류 예: 니트, 셔츠, 청바지
     color: Optional[str] = None           # 색       예: 검정, 아이보리
@@ -41,6 +42,9 @@ class ClothingItem:
     material: Optional[str] = None        # 소재     예: 면, 울
     details: Optional[str] = None         # 디테일   예: 브이넥, 단추
     wear_frequency: Optional[str] = None  # 착용 빈도 예: 자주, 가끔, 거의 안 입음
+    # 내가 보기에 비슷한 내 옷들의 번호 목록. 예: ["09", "03"]
+    # 빈칸 검사(missing_fields) 대상은 아닙니다. 비슷한 옷이 없으면 그냥 빈 목록이니까요.
+    similar_items: list[str] = field(default_factory=list)
 
     def missing_fields(self) -> list[str]:
         """비어 있는 칸의 한국어 이름 목록을 돌려줍니다.
