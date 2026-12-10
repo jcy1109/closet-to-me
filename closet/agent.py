@@ -1,0 +1,301 @@
+"""클로젯투미 에이전트의 두뇌 (규칙 기반, 유료 API 없음).
+
+어떻게 움직이나요?
+    1) '관찰 노트'(지금까지 알아낸 것)를 봅니다.
+    2) choose_next_action()이 다음 행동을 '하나만' 고릅니다.
+    3) 그 행동을 하고, 결과를 관찰 노트에 적습니다.
+    4) 판정이 나오면 멈춥니다.
+    매 단계는 "관찰 → 행동 → 이유"로 결정 기록(log)에 남습니다.
+
+모든 행동을 순서대로 다 돌리지 않습니다.
+예를 들어 예산을 넘으면 비슷한 옷 찾기도, 질문도 하지 않고 바로 멈춥니다.
+"""
+
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from closet import rules
+from closet.models import ClothingItem
+
+# 행동 이름 (오타를 막으려고 상수로 둡니다)
+CHECK_BUDGET = "예산 확인"
+FIND_SIMILAR = "옷장에서 비슷한 옷 찾기"
+COMPARE = "세부 비교"
+ASK = "나에게 질문"
+COUNT_OUTFITS = "내 옷과 코디 조합 세기"
+DECIDE = "판정 내리기"
+
+
+@dataclass
+class Product:
+    """장바구니에 담은 상품 하나. 빈칸(None)이 있을 수 있습니다."""
+
+    id: str
+    name: str
+    price: Optional[int] = None
+    subtype: Optional[str] = None
+    color: Optional[str] = None
+    material: Optional[str] = None
+    details: Optional[str] = None
+
+    @classmethod  # classmethod: 객체 없이 Product.from_dict(...)로 부르는 함수
+    def from_dict(cls, d: dict) -> "Product":
+        """딕셔너리에서 상품 칸만 골라 Product를 만듭니다. (정답 칸은 읽지 않음)"""
+        return cls(id=d["id"], name=d.get("name", ""), price=d.get("price"),
+                   subtype=d.get("subtype"), color=d.get("color"),
+                   material=d.get("material"), details=d.get("details"))
+
+
+@dataclass
+class Step:
+    """결정 기록 한 줄: 관찰 → 행동 → 이유"""
+
+    observation: str
+    action: str
+    reason: str
+
+    def __str__(self) -> str:  # print 했을 때 보이는 모양
+        return f"관찰: {self.observation}\n   → 행동: {self.action}\n   → 이유: {self.reason}"
+
+
+@dataclass
+class Result:
+    """에이전트의 최종 결과."""
+
+    verdict: str                      # 추천 / 보류 / 비추천 / 질문 필요
+    label: str                        # 예: "비추천 (예산 초과)"
+    question: Optional[str] = None    # 질문했다면 그 문장
+    asked_fields: list[str] = field(default_factory=list)  # 물어본 칸 이름들
+    evidence_items: list[str] = field(default_factory=list)  # 근거가 된 내 옷 번호
+    log: list[Step] = field(default_factory=list)
+
+
+class ClosetAgent:
+    """옷장과 예산을 들고, 상품 하나에 대해 '사도 되는지' 판단하는 에이전트."""
+
+    MAX_STEPS = 10  # 혹시 규칙 실수로 끝없이 돌지 않게 하는 안전장치
+
+    def __init__(self, closet: list[ClothingItem], budget: dict,
+                 ask_user: Optional[Callable[[str], Optional[str]]] = None):
+        """
+        ask_user: 질문을 받으면 답을 돌려주는 함수. (나중에 화면에서 쓸 자리)
+                  없으면(None) 답을 못 받으니 '질문 필요'로 판정하고 멈춥니다.
+        """
+        self.closet = closet
+        self.budget = budget
+        self.ask_user = ask_user
+
+    # ─────────────────────────────────────
+    # 바깥에서 부르는 함수
+    # ─────────────────────────────────────
+    def run(self, product: Product) -> Result:
+        notes: dict = {"product": product}  # 관찰 노트
+        log: list[Step] = []
+        observation = self._describe_product(product)
+
+        for _ in range(self.MAX_STEPS):  # _ : 쓰지 않는 반복 변수
+            action, reason, extra = self.choose_next_action(notes)
+            log.append(Step(observation, action, reason))
+
+            if action == DECIDE:
+                result: Result = extra
+                result.log = log
+                return result
+
+            # 행동을 하고, 그 결과가 다음 단계의 '관찰'이 됩니다.
+            observation = self._do(action, extra, notes)
+
+        raise RuntimeError("단계가 너무 많습니다. 규칙에 빠진 길이 있는지 확인하세요.")
+
+    # ─────────────────────────────────────
+    # 핵심: 다음 행동 하나 고르기
+    # ─────────────────────────────────────
+    def choose_next_action(self, notes: dict):
+        """관찰 노트를 보고 (행동, 이유, 추가정보)를 돌려줍니다."""
+        p: Product = notes["product"]
+
+        # 질문을 했는데 답을 못 받았으면 → 질문 필요로 멈춤
+        if notes.get("unanswered"):
+            fields = notes["unanswered"]
+            return DECIDE, "빠진 정보를 알아야 다음 단계로 갈 수 있는데 아직 답이 없음", Result(
+                verdict="질문 필요", label="질문 필요",
+                question=" ".join(rules.QUESTIONS[f] for f in fields),
+                asked_fields=fields,
+                evidence_items=[c.id for c in notes.get("candidates", [])])
+
+        # 1단계: 예산
+        if "over_budget" not in notes:
+            if p.price is None:
+                return ASK, "예산을 확인하려면 가격이 필요함", ["price"]
+            return CHECK_BUDGET, "예산을 넘으면 다른 정보와 상관없이 결론이 나므로 가장 먼저 봄", None
+        if notes["over_budget"]:
+            return DECIDE, "가격이 남은 예산보다 큼. 빠진 정보를 알아도 결론이 바뀌지 않으므로 질문하지 않음", Result(
+                verdict="비추천", label="비추천 (예산 초과)")
+
+        # 2단계: 비슷한 옷 찾기
+        if "candidates" not in notes:
+            if not p.subtype:
+                return ASK, "비슷한 옷을 찾으려면 어떤 종류의 옷인지 알아야 함", ["subtype"]
+            return FIND_SIMILAR, "예산 안이므로, 이미 비슷한 옷이 있는지 봐야 함", None
+
+        candidates: list[ClothingItem] = notes["candidates"]
+
+        # 3-가) 비슷한 옷이 있음 → 세부 비교 길
+        if candidates:
+            if "comparison" not in notes:
+                # 세부 비교에 필요한 정보: 색, 소재, 디테일
+                missing = [f for f in ("color", "material", "details") if not getattr(p, f)]
+                if missing:
+                    names = ", ".join(rules.QUESTIONS[f] for f in missing)
+                    return ASK, f"비슷한 옷과 세부 비교를 하려는데 정보가 빠짐 ({names})", missing
+                return COMPARE, "비슷한 옷이 있으니, 거의 같은지 조금 다른지 따져 봐야 함", None
+            same = notes["comparison"]["same"]
+            ids = [c.id for c in candidates]
+            if same:
+                return DECIDE, "거의 같은 옷이 이미 있음", Result(
+                    verdict="비추천", label="비추천 (거의 같은 옷 있음)",
+                    evidence_items=[c.id for c in same])
+            return DECIDE, "비슷한 옷은 있지만 색·소재·디테일 중 다른 점이 있음", Result(
+                verdict="보류", label="보류", evidence_items=ids)
+
+        # 3-나) 비슷한 옷이 없음 → 코디 조합 세기 길
+        if "outfits" not in notes:
+            missing = []
+            if not p.color:
+                missing.append("color")
+            if rules.guess_seasons(p.material, p.details) is None:
+                missing.append("material")  # 계절은 소재·두께로 판단하므로 소재를 물음
+            if missing:
+                names = ", ".join(rules.QUESTIONS[f] for f in missing)
+                return ASK, f"코디 조합을 세려는데 색이나 계절(소재)을 모름 ({names})", missing
+            return COUNT_OUTFITS, "비슷한 옷이 없으니, 내 옷과 얼마나 같이 입을 수 있는지 봄", None
+
+        return DECIDE, f"비슷한 옷이 없고 예산 안. 내 옷과 {notes['outfits']}가지 조합 가능", Result(
+            verdict="추천", label="추천")
+
+    # ─────────────────────────────────────
+    # 행동 실행 (결과를 관찰 노트에 적고, 관찰 문장을 돌려줌)
+    # ─────────────────────────────────────
+    def _do(self, action: str, extra, notes: dict) -> str:
+        p: Product = notes["product"]
+
+        if action == CHECK_BUDGET:
+            remaining = self.budget["remaining"]
+            notes["over_budget"] = p.price > remaining
+            sign = "초과" if notes["over_budget"] else "예산 안"
+            return f"가격 {p.price:,}원 / 남은 예산 {remaining:,}원 → {sign}"
+
+        if action == FIND_SIMILAR:
+            notes["candidates"] = self._find_similar(p)
+            if not notes["candidates"]:
+                return f"'{rules.type_group(p.subtype) or p.subtype}' 묶음에서 비슷한 옷 없음"
+            desc = ", ".join(f"{c.id}번({c.color} {c.subtype})" for c in notes["candidates"])
+            return f"비슷한 옷 후보: {desc}"
+
+        if action == COMPARE:
+            notes["comparison"] = self._compare(p, notes["candidates"])
+            return notes["comparison"]["text"]
+
+        if action == COUNT_OUTFITS:
+            count, text = self._count_outfits(p)
+            notes["outfits"] = count
+            return text
+
+        if action == ASK:
+            fields: list[str] = extra
+            question = " ".join(rules.QUESTIONS[f] for f in fields)
+            answer = self.ask_user(question) if self.ask_user else None
+            if not answer:
+                notes["unanswered"] = fields
+                return f"질문함: \"{question}\" → 아직 답 없음"
+            # 답을 받으면 첫 번째 빈칸에 채웁니다. (한 번에 하나씩 묻는 화면을 가정)
+            setattr(p, fields[0], answer)  # setattr: 칸 이름(글자)으로 값을 넣는 함수
+            return f"질문함: \"{question}\" → 답: {answer}"
+
+        raise ValueError(f"모르는 행동: {action}")
+
+    # ─────────────────────────────────────
+    # 행동별 세부 규칙
+    # ─────────────────────────────────────
+    def _find_similar(self, p: Product) -> list[ClothingItem]:
+        """같은 대분류 + 같은 종류 묶음 + 핏이 충돌하지 않는 옷을 찾습니다."""
+        category = rules.guess_category(p.subtype)
+        group = rules.type_group(p.subtype)
+        p_fits = rules.fit_set(p.details)
+        found = []
+        for item in self.closet:
+            # 세부 종류가 "확인 필요"이거나 빈칸인 옷은 정보가 불확실해서 뺍니다.
+            if (item.subtype or "") in rules.UNSURE_SUBTYPES:
+                continue
+            if item.category != category:
+                continue
+            if group is None or rules.type_group(item.subtype) != group:
+                continue
+            # 둘 다 핏이 적혀 있는데 겹치는 핏이 없으면 다른 옷으로 봅니다.
+            # 예: 슬림 청바지 vs 와이드 청바지
+            item_fits = rules.fit_set(item.details)
+            if p_fits and item_fits and not (p_fits & item_fits):
+                continue
+            found.append(item)
+        return found
+
+    def _compare(self, p: Product, candidates: list[ClothingItem]) -> dict:
+        """후보 하나하나와 색·소재·디테일을 비교합니다.
+
+        '거의 같음' = 색이 같고, 주 소재가 같고, 상품에만 있는 디테일이 없음.
+        """
+        p_colors = rules.color_set(p.color)
+        p_mat = rules.main_material(p.material)
+        p_parts = rules.detail_parts(p.details)
+        same, lines = [], []
+        for c in candidates:
+            diffs = []
+            if not (p_colors & rules.color_set(c.color)):
+                diffs.append(f"색 다름({p.color} vs {c.color})")
+            c_mat = rules.main_material(c.material)
+            if p_mat and c_mat and p_mat != c_mat:
+                diffs.append(f"소재 다름({p_mat} vs {c_mat})")
+            c_parts = rules.detail_parts(c.details)
+            # 리스트 컴프리헨션: 내 옷 어디에도 없는 상품 디테일만 모으기
+            new_parts = [d for d in p_parts if not any(rules.same_detail(d, x) for x in c_parts)]
+            if new_parts:
+                diffs.append(f"새 디테일({', '.join(new_parts)})")
+            if diffs:
+                lines.append(f"{c.id}번: " + ", ".join(diffs))
+            else:
+                same.append(c)
+                lines.append(f"{c.id}번: 색·소재·디테일 거의 같음")
+        return {"same": same, "text": " / ".join(lines)}
+
+    def _count_outfits(self, p: Product) -> tuple[int, str]:
+        """상품과 같이 입을 수 있는 내 옷 조합 수를 셉니다.
+
+        - 상의 ↔ 하의, 아우터 ↔ (상의 또는 하의)
+        - 계절이 하나라도 겹쳐야 함
+        - 색: 둘 중 하나가 기본색이거나 같은 색이면 어울린다고 봄
+        """
+        category = rules.guess_category(p.subtype)
+        seasons = set(rules.guess_seasons(p.material, p.details) or [])
+        p_colors = rules.color_set(p.color)
+        partner = {"상의": {"하의"}, "하의": {"상의"}, "아우터": {"상의", "하의"}}[category]
+        count = 0
+        for item in self.closet:
+            if item.category not in partner:
+                continue
+            if not (seasons & set(item.seasons)):
+                continue
+            c_colors = rules.color_set(item.color)
+            neutral = (p_colors & rules.NEUTRAL_COLORS) or (c_colors & rules.NEUTRAL_COLORS)
+            if neutral or (p_colors & c_colors):
+                count += 1
+        return count, (f"{category}이므로 {'/'.join(sorted(partner))}와 짝지음, "
+                       f"계절 {'·'.join(sorted(seasons))} 기준 → {count}가지 조합")
+
+    def _describe_product(self, p: Product) -> str:
+        """첫 관찰 문장: 상품 요약 + 빈칸 목록"""
+        labels = {"price": "가격", "subtype": "종류", "color": "색",
+                  "material": "소재", "details": "디테일"}
+        missing = [label for f, label in labels.items() if getattr(p, f) in (None, "")]
+        price = f"{p.price:,}원" if p.price is not None else "가격 모름"
+        text = f"상품 '{p.name}' ({p.subtype}, {p.color}, {price})"
+        return text + (f", 빈칸: {', '.join(missing)}" if missing else "")

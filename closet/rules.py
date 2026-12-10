@@ -1,0 +1,240 @@
+"""어떤 상품에도 통하는 '일반 규칙표'와 작은 도우미 함수들.
+
+주의: 이 파일에는 상품 번호(T01 같은)가 절대 나오지 않습니다.
+      "블랙과 검정은 같은 색" 같은, 어떤 옷에도 통하는 규칙만 둡니다.
+"""
+
+import re
+from typing import Optional
+
+# ─────────────────────────────────────────────
+# 1. 색: 같은 색을 다르게 부르는 이름들을 하나로 묶기
+# ─────────────────────────────────────────────
+# 딕셔너리(dict): "대표 이름 → 같은 뜻의 이름 목록"
+COLOR_GROUPS = {
+    "검정": ["검정", "블랙", "black"],
+    "회색": ["회색", "그레이", "grey", "gray"],
+    "연회색": ["연회색", "라이트 그레이", "라이트그레이"],
+    "차콜": ["차콜"],
+    "네이비": ["네이비", "남색"],
+    "브라운": ["브라운", "갈색", "밤색"],
+    "연브라운": ["연브라운"],
+    "베이지": ["베이지"],
+    "아이보리": ["아이보리", "크림"],
+    "흰색": ["흰색", "화이트"],
+    "연청": ["연청"],
+    "중청": ["중청"],
+    "진청": ["진청"],
+    "올리브": ["올리브", "카키"],
+    "핑크": ["핑크", "분홍"],
+    "퍼플": ["퍼플", "보라"],
+    "버건디": ["버건디", "와인"],
+}
+
+# 어떤 색과도 잘 어울리는 '기본색'. 코디 조합을 셀 때 씁니다.
+NEUTRAL_COLORS = {"검정", "회색", "연회색", "차콜", "네이비", "베이지", "아이보리",
+                  "흰색", "연청", "중청", "진청"}
+
+
+def color_set(text: Optional[str]) -> set[str]:
+    """색 글자에서 대표 색 이름들을 뽑아 집합(set)으로 돌려줍니다.
+
+    예: "회색·차콜" → {"회색", "차콜"},  "블랙" → {"검정"}
+    set(집합)은 중복 없는 묶음이고, 두 집합이 겹치는지(&) 쉽게 볼 수 있습니다.
+    """
+    if not text:
+        return set()
+    found = set()
+    # 긴 이름부터 찾아야 "연회색"이 "회색"으로 잘못 잡히지 않습니다.
+    pairs = [(name, rep) for rep, names in COLOR_GROUPS.items() for name in names]
+    pairs.sort(key=lambda p: len(p[0]), reverse=True)  # lambda: 이름 없는 짧은 함수
+    rest = text.lower()
+    for name, rep in pairs:
+        if name in rest:
+            found.add(rep)
+            rest = rest.replace(name, " ")  # 이미 찾은 부분은 지워서 두 번 안 잡히게
+    return found
+
+
+# ─────────────────────────────────────────────
+# 2. 종류: 비슷한 옷 종류를 하나의 '묶음'으로
+# ─────────────────────────────────────────────
+# (묶음 이름, 그 묶음에 속하는 단어들). 위에서부터 먼저 맞는 것을 씁니다.
+# 그래서 "후드집업"이 "후드"보다 먼저 와야 합니다.
+TYPE_GROUPS = [
+    ("후드집업", ["후드집업", "후드 집업"]),
+    ("패딩", ["패딩"]),
+    ("무스탕", ["무스탕"]),
+    ("스웨이드 재킷", ["스웨이드", "라이더"]),
+    ("트랙 재킷", ["트랙 재킷", "져지", "저지"]),
+    ("코트", ["코트"]),
+    ("플리스", ["플리스"]),
+    ("편한 바지", ["스웨트 팬츠", "트레이닝 팬츠", "트랙 팬츠", "조거"]),
+    ("청바지", ["청바지", "데님", "진"]),
+    ("스커트", ["스커트"]),
+    ("후드티", ["후드티", "후드"]),
+    ("맨투맨", ["맨투맨"]),
+    ("가디건", ["가디건"]),
+    ("니트", ["니트"]),
+    ("티셔츠", ["티셔츠", "티"]),
+]
+
+
+def normalize(text: str) -> str:
+    """비교하기 쉽게 글자를 다듬습니다. (자켓→재킷, 소문자로)"""
+    return text.replace("자켓", "재킷").lower()
+
+
+def type_group(subtype: Optional[str]) -> Optional[str]:
+    """세부 종류 글자를 묶음 이름으로 바꿉니다. 모르는 종류면 None."""
+    if not subtype:
+        return None
+    text = normalize(subtype)
+    for group, words in TYPE_GROUPS:
+        if any(w in text for w in words):  # any: 하나라도 맞으면 True
+            return group
+    return None
+
+
+# 묶음 → 대분류(상의/하의/아우터)
+GROUP_CATEGORY = {
+    "편한 바지": "하의", "청바지": "하의", "스커트": "하의",
+    "패딩": "아우터", "무스탕": "아우터", "스웨이드 재킷": "아우터",
+    "트랙 재킷": "아우터", "코트": "아우터",
+}
+
+
+def guess_category(subtype: Optional[str]) -> Optional[str]:
+    """상품의 대분류를 세부 종류 글자로 추측합니다.
+
+    상품 이름에 "(아우터)"처럼 적혀 있으면 그걸 가장 먼저 믿습니다.
+    """
+    if not subtype:
+        return None
+    if "아우터" in subtype:
+        return "아우터"
+    group = type_group(subtype)
+    if group in GROUP_CATEGORY:
+        return GROUP_CATEGORY[group]
+    if "팬츠" in subtype or "바지" in subtype:
+        return "하의"
+    return "상의"
+
+
+# ─────────────────────────────────────────────
+# 3. 핏: 넉넉한 핏 / 슬림 / 플레어 / 기본핏
+# ─────────────────────────────────────────────
+# 정규식(re): 글자 패턴 찾기.  (?!\s*(넥|포켓)) 은 "뒤에 (띄어쓰기 후) 넥/포켓이 오면 제외".
+# 그래서 "와이드 넥라인", "와이드 포켓"은 핏으로 치지 않습니다.
+FIT_PATTERNS = {
+    "넉넉한 핏": r"와이드(?!\s*(넥|포켓))|루즈|오버핏|벌룬|여유",
+    "슬림 핏": r"슬림|스키니",
+    "플레어 핏": r"플레어|부츠컷",
+    "기본 핏": r"정핏|기본핏|레귤러",
+}
+
+
+def fit_set(details: Optional[str]) -> set[str]:
+    """디테일 글자에서 핏 종류를 뽑습니다. 핏 말이 없으면 빈 집합."""
+    if not details:
+        return set()
+    return {fit for fit, pattern in FIT_PATTERNS.items() if re.search(pattern, details)}
+    # ↑ 집합 컴프리헨션: for 문으로 조건에 맞는 것만 모아 set을 만드는 한 줄 문법
+
+
+# ─────────────────────────────────────────────
+# 4. 소재: 주 소재(가장 먼저 적힌 소재)를 묶음 이름으로
+# ─────────────────────────────────────────────
+MATERIAL_GROUPS = {
+    "면": ["면", "코튼", "cotton", "데님", "와플"],
+    "폴리": ["폴리", "poly"],
+    "나일론": ["나일론"],
+    "울": ["울", "캐시미어", "wool"],
+    "아크릴": ["아크릴"],
+    "레이온": ["레이온"],
+    "가죽/스웨이드": ["스웨이드", "레더", "가죽", "pu"],
+    "플리스": ["플리스", "후리스", "뽀글이"],
+}
+
+
+def main_material(text: Optional[str]) -> Optional[str]:
+    """소재 글자에서 '가장 앞에 적힌' 소재의 묶음 이름을 돌려줍니다.
+
+    예: "폴리 90 레이온 10" → "폴리",  "면(추정)" → "면"
+    """
+    if not text:
+        return None
+    low = text.lower()
+    best = None  # (위치, 묶음 이름)
+    for group, words in MATERIAL_GROUPS.items():
+        for w in words:
+            pos = low.find(w)  # find: 없으면 -1
+            if pos != -1 and (best is None or pos < best[0]):
+                best = (pos, group)
+    return best[1] if best else None
+
+
+# ─────────────────────────────────────────────
+# 5. 계절: 소재·두께 단어로 추측
+# ─────────────────────────────────────────────
+WARM_WORDS = ["기모", "울", "캐시미어", "퍼", "플리스", "후리스", "뽀글이", "패딩",
+              "무스탕", "보아"]
+COOL_WORDS = ["린넨", "시스루", "메쉬", "반팔", "민소매"]
+
+
+def guess_seasons(material: Optional[str], details: Optional[str]) -> Optional[list[str]]:
+    """소재와 디테일로 입을 계절을 추측합니다. 근거가 없으면 None(모름).
+
+    - 따뜻한 단어가 있으면 가을·겨울
+    - 시원한 단어가 있으면 봄·여름
+    - 소재는 아는데 특별한 단어가 없으면 봄·가을(간절기)
+    - 소재도 모르고 디테일에도 단서가 없으면 None → 에이전트가 질문
+    """
+    text = f"{material or ''} {details or ''}"
+    if any(w in text for w in WARM_WORDS):
+        return ["가을", "겨울"]
+    if any(w in text for w in COOL_WORDS):
+        return ["봄", "여름"]
+    if material:
+        return ["봄", "가을"]
+    return None
+
+
+# ─────────────────────────────────────────────
+# 6. 디테일: 쉼표로 나눈 조각 비교
+# ─────────────────────────────────────────────
+def detail_parts(details: Optional[str]) -> list[str]:
+    """디테일을 쉼표로 나누고, 핏 조각과 공백은 뺀 목록으로 돌려줍니다.
+
+    핏은 비슷한 옷 찾기에서 이미 비교했으니, 여기서는 핏이 아닌 디테일만 봅니다.
+    """
+    if not details:
+        return []
+    parts = []
+    for raw in details.split(","):
+        part = raw.strip().replace(" ", "")
+        if part and not fit_set(raw.strip()) and part not in ("핏", "기본"):
+            parts.append(part)
+    return parts
+
+
+def same_detail(a: str, b: str) -> bool:
+    """두 디테일 조각이 같은 말인지. 한쪽이 다른 쪽을 품고 있으면 같다고 봅니다.
+    예: "워싱"과 "빈티지워싱" → 같음
+    """
+    return a in b or b in a
+
+
+# ─────────────────────────────────────────────
+# 7. 질문 문장: 빠진 칸 → 물어볼 말
+# ─────────────────────────────────────────────
+QUESTIONS = {
+    "price": "가격이 얼마예요?",
+    "subtype": "어떤 종류의 옷이에요?",
+    "color": "정확한 색이 뭐예요?",
+    "material": "소재가 뭐예요?",
+    "details": "어떤 디테일(핏, 넥라인, 장식)이 있어요?",
+}
+
+# 옷장에서 이 세부 종류가 적힌 옷은 정보가 불확실하니 비슷한 옷 찾기에서 뺍니다.
+UNSURE_SUBTYPES = {"확인 필요", ""}
