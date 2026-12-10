@@ -150,11 +150,11 @@ class ClosetAgent:
                     return ASK, f"비슷한 옷과 세부 비교를 하려는데 정보가 빠짐 ({names})", missing
                 return COMPARE, "비슷한 옷이 있으니, 거의 같은지 조금 다른지 따져 봐야 함", None
             same = notes["comparison"]["same"]
-            ids = [c.id for c in candidates]
+            ids = notes["comparison"]["ranked"]  # 가장 비슷한 옷부터
             if same:
                 return DECIDE, "거의 같은 옷이 이미 있음", Result(
                     verdict="비추천", label="비추천 (거의 같은 옷 있음)",
-                    evidence_items=[c.id for c in same])
+                    evidence_items=[i for i in ids if i in {c.id for c in same}])
             return DECIDE, "비슷한 옷은 있지만 색·소재·디테일 중 다른 점이 있음", Result(
                 verdict="보류", label="보류", evidence_items=ids)
 
@@ -248,6 +248,7 @@ class ClosetAgent:
         p_mat = rules.main_material(p.material)
         p_parts = rules.detail_parts(p.details)
         same, lines = [], []
+        scores = {}  # 번호 → 다른 점 개수 (적을수록 더 비슷함)
         for c in candidates:
             diffs = []
             if not (p_colors & rules.color_set(c.color)):
@@ -260,12 +261,16 @@ class ClosetAgent:
             new_parts = [d for d in p_parts if not any(rules.same_detail(d, x) for x in c_parts)]
             if new_parts:
                 diffs.append(f"새 디테일({', '.join(new_parts)})")
+            # 다른 점 개수: 색 다름 1 + 소재 다름 1 + 새 디테일 조각 수
+            scores[c.id] = (len(diffs) - (1 if new_parts else 0)) + len(new_parts)
             if diffs:
                 lines.append(f"{c.id}번: " + ", ".join(diffs))
             else:
                 same.append(c)
                 lines.append(f"{c.id}번: 색·소재·디테일 거의 같음")
-        return {"same": same, "text": " / ".join(lines)}
+        # sorted: 다른 점이 적은 순서로 줄 세우기 (같으면 원래 순서 유지)
+        ranked = sorted(scores, key=lambda i: scores[i])
+        return {"same": same, "ranked": ranked, "text": " / ".join(lines)}
 
     def _count_outfits(self, p: Product) -> tuple[int, str]:
         """상품과 같이 입을 수 있는 내 옷 조합 수를 셉니다.
