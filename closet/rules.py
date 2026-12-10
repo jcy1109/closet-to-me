@@ -307,19 +307,27 @@ def pattern_set(*texts: Optional[str]) -> set[str]:
     return found
 
 
-# 디자인이 달라졌다고 보지 않는 작은 차이 (크롭 기장, 패치, 지퍼 종류 등)
-SMALL_DETAIL_WORDS = ["크롭", "기장", "패치", "로고", "자수", "지퍼", "단추", "포켓", "스트링"]
-# 디자인이 아니라 소재 정보로 보는 것 (두께, 안감, 신축성)
-MATERIAL_INFO_WORDS = ["두께", "안감", "신축", "스판", "기모"]
+# 규칙 B의 '작은 차이'(크롭·기장·패치·로고·자수·지퍼·단추·포켓·스트링)와
+# 소재 정보(두께·안감·신축)는 아래 큰 디테일 목록에 없으므로 차이로 세지 않습니다.
+
+# 규칙 C: 옷의 '느낌'을 바꾸는 큰 디테일 (비침·노출·장식)
+# 실루엣·기장(플레어, A라인, 언발란스, 미디 등)은 여기에 넣지 않습니다.
+# 이 목록에 없는 디테일(넥라인, 허리 스트랩, 워싱 등)은 큰 차이로 세지 않습니다.
+BIG_DETAIL_WORDS = {
+    "비침": ["시스루", "시어", "레이스", "메쉬"],
+    "노출": ["오프숄더", "컷아웃", "트임", "백리스", "홀터"],
+    "장식": ["프릴", "러플", "리본", "셔링", "퍼", "보아"],
+}
 
 
-def is_design_detail(part: str) -> bool:
-    """디테일 조각 하나가 '디자인을 바꾸는 큰 디테일'인지.
+def big_details(details: Optional[str]) -> list[str]:
+    """디테일 글자에서 '큰 디테일' 단어를 뽑습니다. 예: "체크 패턴, 시스루" → ["시스루"]"""
+    if not details:
+        return []
+    return [w for words in BIG_DETAIL_WORDS.values() for w in words if w in details]
+    # ↑ 이중 for 컴프리헨션: 묶음마다, 그 안의 단어마다 돌면서 글자에 있는 것만 모음
 
-    작은 차이, 소재 정보, 무늬(따로 비교함)는 큰 디테일이 아닙니다.
-    """
-    if any(w in part for w in SMALL_DETAIL_WORDS + MATERIAL_INFO_WORDS):
-        return False
-    if pattern_set(part):
-        return False
-    return True
+
+# 규칙 D: 이 종류 묶음끼리는 비슷한 옷 찾기에서 핏을 비교하지 않습니다.
+# (스커트의 '와이드'는 안에 덧댄 바지의 핏일 수 있어서, 바지 핏 규칙을 쓰지 않음)
+NO_FIT_GROUPS = {"스커트"}
