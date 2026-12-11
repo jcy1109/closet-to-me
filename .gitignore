@@ -8,6 +8,9 @@ venv/
 # 내 실제 옷장 데이터 (계속 바뀌고, 개인정보라 커밋 금지)
 data/my_closet.json
 
+# 상품 캡처에서 뽑은 정보 캐시 (로컬에만)
+data/vision_cache.json
+
 # 옷 사진, 상품 캡처 이미지 폴더 (커밋 금지)
 photos/
 input/

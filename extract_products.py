@@ -1,0 +1,252 @@
+"""상품 캡처 → (Gemini로 정보 뽑기) → 정답표와 비교한 검증 표 + 에이전트 판정.
+
+실행:
+    python extract_products.py            # 캡처 폴더의 모든 상품
+    python extract_products.py T06 T17    # 특정 상품만
+
+- 캡처는 원본 폴더에서 읽기 전용으로, 메모리로만 읽습니다. (복사·저장 안 함)
+- 한 상품의 캡처 여러 장(T06_1, T06_2 …)을 묶어서 '한 번의 호출'로 보냅니다.
+- 한 번 실행에 최대 6번(= 상품 6개)만 호출하고, 한도 오류가 나면 바로 멈춥니다.
+- 이미 뽑은 상품은 data/vision_cache.json 에 저장해 두고 다시 보내지 않습니다.
+  캐시 키 = 상품 번호 + 이미지 내용 해시 (캡처를 바꾸면 다시 뽑음)
+- 검증 표는 results/vision_check_날짜_시각.md 로 새로 저장합니다.
+  ('판단' 칸을 직접 채울 수 있게, 이전 표를 덮어쓰지 않음)
+- data/test_answers.json 은 읽기만 합니다.
+"""
+
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from closet.agent import ClosetAgent, Product
+from closet.extract import (CAPTURE_DIR, MAX_CALLS_PER_RUN, MODEL, CallLimitReached,
+                            ProductExtractor, RateLimitStop, ApiCallFailed, cache_key, group_captures)
+from closet.models import load_closet
+
+DATA = Path(__file__).parent / "data"
+RESULTS = Path(__file__).parent / "results"
+CACHE_FILE = DATA / "vision_cache.json"  # .gitignore 에 등록됨
+
+# 정답표와 비교할 칸 (price 는 정가·최저가 중 하나와 같으면 일치로 봄)
+COMPARE_FIELDS = ("name", "price", "subtype", "color", "material", "details")
+FIELD_NAMES = {"name": "상품명", "price": "가격", "subtype": "세부 종류",
+               "color": "색", "material": "소재", "details": "디테일"}
+
+
+# '정보 빠짐' 그룹은 시험용으로 정답표 칸을 일부러 지운 상품입니다.
+# 이 그룹에서 정답표가 빈칸인 칸 = '의도된 빈칸' → 일치율에서 빼고 따로 보여 줍니다.
+# (VLM도 빈칸이면 일치로 세지 않습니다. 실제 페이지에 적혀 있는데 놓쳤을 수도 있어서)
+MISSING_GROUP = "정보 빠짐"
+
+
+def intended_blanks(answer: dict) -> list[str]:
+    """이 상품의 의도된 빈칸 칸 이름 목록. 정보 빠짐 그룹이 아니면 빈 목록."""
+    if answer.get("group") != MISSING_GROUP:
+        return []
+    return [f for f in COMPARE_FIELDS if answer[f] is None]
+
+
+def norm(value):
+    """비교용으로 띄어쓰기·대소문자 차이만 없앱니다. 빈칸(None)은 그대로."""
+    if value is None:
+        return None
+    return " ".join(str(value).split()).lower()
+
+
+def won(value) -> str:
+    return f"{value:,}" if isinstance(value, int) else "(빈칸)"
+
+
+def show(value) -> str:
+    """표에 넣을 글자. 빈칸은 (빈칸), 표를 깨는 | 는 바꿔 둠."""
+    return "(빈칸)" if value is None else str(value).replace("|", "/")
+
+
+def is_match(field: str, answer: dict, vlm: dict) -> bool:
+    if field == "price":
+        return answer["price"] in (vlm["list_price"], vlm["lowest_price"])
+    return norm(answer[field]) == norm(vlm[field])
+
+
+def vlm_value(field: str, vlm: dict) -> str:
+    if field == "price":
+        return f"정가 {won(vlm['list_price'])} / 최저가 {won(vlm['lowest_price'])}"
+    return show(vlm[field])
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    with path.open(encoding="utf-8") as f:  # 읽기 전용으로 열기
+        return json.load(f)
+
+
+def extract_all(groups, cache: dict, cache_path: Path, client=None) -> dict:
+    """캐시에 없는 상품만 Gemini에 보냅니다. 돌려주는 것: {상품 번호: 뽑은 정보}"""
+    results, todo = {}, []
+    for pid, captures in groups.items():
+        key = cache_key(pid, captures)
+        if key in cache:
+            results[pid] = cache[key]["result"]
+        else:
+            todo.append((pid, captures, key))
+
+    print(f"상품 {len(groups)}개 중 캐시에 있음 {len(results)}개, 새로 보낼 것 {len(todo)}개 "
+          f"(이번 실행 최대 {MAX_CALLS_PER_RUN}번 호출)\n")
+    if not todo:
+        return results
+
+    extractor = ProductExtractor(client=client)
+    for i, (pid, captures, key) in enumerate(todo):  # enumerate: 순번과 함께 꺼내기
+        names = ", ".join(c.name for c in captures)
+        try:
+            result = extractor.extract(captures)
+        except CallLimitReached as e:
+            print(f"  ■ {e} 남은 {len(todo) - i}개 상품은 다음 실행에 보냅니다.")
+            break
+        except RateLimitStop as e:
+            print(f"  ■ {e}\n    남은 상품은 보내지 않았습니다. 잠시 뒤 다시 실행하세요.")
+            break
+        except ApiCallFailed as e:
+            print(f"  ■ {pid}에서 멈춤. {e}\n    다시 시도하지 않았습니다. 남은 상품도 보내지 않았습니다.")
+            break
+        results[pid] = result
+        cache[key] = {"product_id": pid, "files": [c.name for c in captures],
+                      "model": MODEL, "result": result}
+        # 하나 끝날 때마다 저장 (중간에 멈춰도 결과가 남게)
+        cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"  ✓ {pid}: 캡처 {len(captures)}장 [{names}] → 호출 1번")
+    print(f"\n이번 실행 Gemini 호출: {extractor.calls_used}번\n")
+    return results
+
+
+def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
+                 all_ids=None) -> str:
+    """all_ids: 상품 번호를 골라 실행했을 때도, 캡처 폴더 전체의 상품 번호 (참고용)"""
+    remaining = budget["remaining"]
+    agent = ClosetAgent(closet, budget)  # ask_user 없음 → 빈칸이 있으면 '질문 필요'
+    done = [pid for pid in sorted(groups) if pid in results and pid in answers]
+
+    match_count = {f: 0 for f in COMPARE_FIELDS}
+    total_count = {f: 0 for f in COMPARE_FIELDS}
+    diff_rows, blank_rows, price_rows, verdict_rows = [], [], [], []
+
+    for pid in done:
+        answer, vlm = answers[pid], results[pid]
+        blanks = intended_blanks(answer)
+        for f in COMPARE_FIELDS:
+            if f in blanks:
+                blank_rows.append(f"| {pid} | {FIELD_NAMES[f]} | {vlm_value(f, vlm)} | |")
+                continue
+            total_count[f] += 1
+            if is_match(f, answer, vlm):
+                match_count[f] += 1
+            else:
+                ans = won(answer[f]) if f == "price" else show(answer[f])
+                diff_rows.append(f"| {pid} | {FIELD_NAMES[f]} | {ans} | {vlm_value(f, vlm)} | |")
+
+        # 가격과 예산: 정가 기준과 최저가 기준의 예산 판정이 다르면 표시
+        lp, low = vlm["list_price"], vlm["lowest_price"]
+        over = lambda p: None if p is None else ("초과" if p > remaining else "예산 안")
+        changed = "**바뀜**" if over(lp) and over(low) and over(lp) != over(low) else ""
+        price_rows.append(f"| {pid} | {won(answer['price'])} | {won(lp)} | {won(low)} | "
+                          f"{over(lp) or '-'} | {over(low) or '-'} | {changed} |")
+
+        # 에이전트 판정 (VLM 정보 사용, 가격은 정가 기준 / 정가가 없으면 최저가)
+        info = {k: vlm[k] for k in ("subtype", "color", "material", "details")}
+        product = Product(id=pid, name=vlm["name"] or pid, price=lp if lp is not None else low, **info)
+        result = agent.run(product)
+        # 판정 비교는 괄호 앞 단어만 봅니다. 예: "비추천 (예산 초과)" = "비추천"
+        mine, theirs = result.label.split("(")[0].strip(), answer["closet_verdict"].split("(")[0].strip()
+        filled = [FIELD_NAMES[f] for f in blanks if vlm.get(f) is not None]
+        if mine == theirs:
+            compare = "같음"
+        elif filled:
+            # 정답표는 칸을 일부러 지워서 '질문 필요'인데, VLM이 그 칸을 채워서 다른 판정이 나온 경우
+            compare = f"예상된 차이 (VLM이 의도된 빈칸 채움: {', '.join(filled)})"
+        else:
+            compare = "**다름**"
+        verdict_rows.append(f"| {pid} | {result.label} | {answer['closet_verdict']} | {compare} | "
+                            f"{show(result.question) if result.question else ''} |")
+
+    lines = [
+        "# VLM 추출 검증표", "",
+        f"- 날짜: {datetime.now():%Y-%m-%d %H:%M}",
+        f"- 모델: `{MODEL}`",
+        f"- 비교한 상품: {len(done)}개 ({', '.join(done)})",
+        f"- 남은 예산: {remaining:,}원", "",
+        "## 1. 칸별 일치율", "",
+        "띄어쓰기·대소문자 차이는 같은 것으로 봅니다. 가격은 정가나 최저가 중 하나가 정답표와 같으면 일치입니다.",
+        "의도된 빈칸은 일치율에서 뺐습니다.", "",
+        "| 칸 | 일치 | 비교한 수 | 일치율 |", "| --- | --- | --- | --- |",
+    ]
+    for f in COMPARE_FIELDS:
+        n = total_count[f]
+        rate = f"{match_count[f] / n:.0%}" if n else "-"
+        lines.append(f"| {FIELD_NAMES[f]} | {match_count[f]} | {n} | {rate} |")
+    lines += ["", "## 2. 다른 점", "",
+              "'판단' 칸은 비워 두었습니다. 직접 채워 주세요 (예: VLM이 맞음 / 정답표가 맞음 / 표현만 다름).", "",
+              "| 상품 | 칸 | 정답표 값 | VLM 값 | 판단 |", "| --- | --- | --- | --- | --- |",
+              *(diff_rows or ["| - | - | 다른 점 없음 | | |"]),
+              "", "## 3. 의도된 빈칸 (일치율에서 뺌)", "",
+              "정보 빠짐 그룹에서 정답표를 시험용으로 일부러 지운 칸입니다. VLM이 빈칸이어도 일치로 세지 않습니다.",
+              "'캡처에 실제로 있음/없음' 칸은 비워 두었습니다. 캡처를 보고 직접 채워 주세요.", "",
+              "| 상품 | 칸 | VLM 값 | 캡처에 실제로 있음/없음 |", "| --- | --- | --- | --- |",
+              *(blank_rows or ["| - | - | 없음 | |"]),
+              "", "## 4. 가격과 예산", "",
+              "최저가로 사면 예산 판정이 바뀌는 상품은 **바뀜**으로 표시했습니다.", "",
+              "| 상품 | 정답표 가격 | 정가 | 가장 낮은 가격 | 정가 기준 | 최저가 기준 | 판정 |",
+              "| --- | --- | --- | --- | --- | --- | --- |", *price_rows,
+              "", "## 5. 에이전트 판정 (VLM이 뽑은 정보, 가격은 정가 기준)", "",
+              "판정은 괄호 앞 단어만 비교합니다. 정보 빠짐 상품에서 VLM이 의도된 빈칸을 채워 다른 판정이 나오면",
+              "오류가 아니라 '예상된 차이'입니다. 수용 기준 2번(모르면 묻기)은 이 표가 아니라 grade.py(잠근 테스트 데이터)로 채점합니다.", "",
+              "| 상품 | 에이전트 판정 | 정답표 옷장 기준 판정 | 비교 | 질문 |", "| --- | --- | --- | --- | --- |",
+              *verdict_rows]
+
+    not_done = [pid for pid in sorted(groups) if pid not in results]
+    no_answer = [pid for pid in sorted(groups) if pid in results and pid not in answers]
+    lines += ["", "## 6. 참고", ""]
+    lines.append(f"- 아직 안 뽑은 상품: {', '.join(not_done) or '없음'}")
+    lines.append(f"- 정답표에 없는 상품: {', '.join(no_answer) or '없음'}")
+    all_ids = set(all_ids if all_ids is not None else groups)
+    lines.append(f"- 캡처가 없는 정답표 상품: {', '.join(sorted(set(answers) - all_ids)) or '없음'}")
+    lines.append(f"- 이번 실행에서 고르지 않은 상품: {', '.join(sorted(all_ids - set(groups))) or '없음'}")
+    lines.append("- 건너뛴 파일: " + (", ".join(f"{n} ({why})" for n, why in skipped) or "없음"))
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str], capture_dir: Path = CAPTURE_DIR, cache_path: Path = CACHE_FILE,
+         results_dir: Path = RESULTS, client=None) -> Path:
+    """
+    capture_dir, cache_path, results_dir, client: 시험할 때 바꿔 끼울 수 있게 열어 둔 자리
+    """
+    groups, skipped = group_captures(capture_dir)
+    all_ids = set(groups)  # 고르기 전 전체 상품 번호
+    if argv:  # 특정 상품만
+        wanted = {a.upper() for a in argv}
+        groups = {pid: caps for pid, caps in groups.items() if pid in wanted}
+    print("상품별 캡처 묶음:")
+    for pid, caps in sorted(groups.items()):
+        print(f"  {pid}: {len(caps)}장  [{', '.join(f'{c.name}({c.mime})' for c in caps)}]")
+    for name, why in skipped:
+        print(f"  건너뜀: {name} ({why})")
+    print()
+
+    cache = load_json(cache_path, {})
+    results = extract_all(groups, cache, cache_path, client)
+
+    answers = {a["id"].strip(): a for a in load_json(DATA / "test_answers.json", [])}
+    closet = load_closet(DATA / "test_closet.json")
+    budget = load_json(DATA / "test_budget.json", {})
+    report = build_report(groups, skipped, results, answers, closet, budget, all_ids)
+
+    results_dir.mkdir(parents=True, exist_ok=True)
+    out = results_dir / f"vision_check_{datetime.now():%Y%m%d_%H%M%S}.md"
+    out.write_text(report, encoding="utf-8")
+    print(f"검증 표 저장: {out}")
+    return out
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])  # sys.argv[1:]: 실행할 때 뒤에 붙인 상품 번호들

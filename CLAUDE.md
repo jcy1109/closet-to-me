@@ -32,6 +32,15 @@
 - `closet/models.py`: 옷 데이터 구조 (`ClothingItem`), JSON 저장·불러오기
 - `data/sample_closet.json`: 커밋해도 되는 가짜 예시 옷장
 - `data/my_closet.json`: 내 실제 옷장 (커밋 금지, 로컬에만 있음)
+- `closet/extract.py`: 상품 캡처 → 상품 정보 뽑기 (Gemini `gemini-3.5-flash-lite`, 무료 등급, 선택 기능)
+  - 판정은 하지 않고 글자만 옮김. 없어도 에이전트는 그대로 동작
+  - 상품 캡처 원본 폴더(`/mnt/c/Users/진채연/Pictures/클로젯투미/상품캡처`) **안쪽만** 읽기 전용·메모리로만 읽음. 복사·저장 안 함
+  - **내 옷 사진(`photos/`, 캡처 폴더 바깥의 KakaoTalk 사진 등)은 보내지 않음** (보낼지 나중에 따로 정하기로 함)
+  - 파일 이름 앞 번호(T06_1, T06_2 → T06)로 묶어 **상품 하나당 호출 1번**. 형식은 확장자가 아닌 파일 내용으로 판단 (HEIC 지원)
+  - 한 번 실행에 최대 6번 호출(= 상품 6개), 한도 오류(429)가 나면 재시도 없이 바로 멈춤
+- `extract_products.py`: 캡처 뽑기 → 검증 표(`results/vision_check_날짜_시각.md`) + 에이전트 판정
+  - 캐시: `data/vision_cache.json` (커밋 금지, 키 = 상품 번호 + 이미지 내용 해시)
+  - `data/test_answers.json`은 읽기만 함. T16 소재는 '의도된 빈칸'으로 일치율에서 뺌
 
 ## 실행 환경
 
