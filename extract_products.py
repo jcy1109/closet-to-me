@@ -15,10 +15,12 @@
 """
 
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from closet import rules
 from closet.agent import ClosetAgent, Product
 from closet.extract import (CAPTURE_DIR, MAX_CALLS_PER_RUN, MODEL, CallLimitReached,
                             ProductExtractor, RateLimitStop, ApiCallFailed, cache_key, group_captures)
@@ -64,9 +66,45 @@ def show(value) -> str:
 
 
 def is_match(field: str, answer: dict, vlm: dict) -> bool:
+    """맞추기 전: 띄어쓰기·대소문자만 무시하고 비교"""
     if field == "price":
         return answer["price"] in (vlm["list_price"], vlm["lowest_price"])
     return norm(answer[field]) == norm(vlm[field])
+
+
+# 상품명 말머리: [당일배송], (3color), 맨 앞의 "*new in /" 같은 것
+NAME_TAGS = [r"\[[^\]]*\]",            # [ ... ] 대괄호 묶음
+             r"\(\s*\d+\s*colou?rs?\s*\)",  # (3color)
+             r"^\s*\*[^/|]*[/|]"]      # 맨 앞 "*new in /" 또는 "*new in |"
+
+
+def clean_name(name):
+    """상품명에서 말머리를 떼고 띄어쓰기를 모두 없앱니다. 비교용."""
+    if name is None:
+        return None
+    for pattern in NAME_TAGS:
+        name = re.sub(pattern, "", name, flags=re.IGNORECASE)  # re.sub: 패턴을 찾아 바꾸기
+    return "".join(name.split()).lower()
+
+
+# 맞춘 후 비교 방법 (표에 설명으로도 씀). 여기 없는 칸은 맞추기 전과 같은 방법.
+AFTER_METHOD = {
+    "name": "말머리([당일배송] 등) 떼고 띄어쓰기 무시",
+    "color": "영문↔한글 색 표 + 청 계열 (rules.same_color_family)",
+    "material": "영문↔한글 소재 표, 적힌 소재 순서 비교 (rules.material_list)",
+}
+
+
+def is_match_after(field: str, answer: dict, vlm: dict) -> bool:
+    """맞춘 후: rules.py의 표기 맞추기 표를 써서 비교 (에이전트와 같은 표)"""
+    a, v = answer[field], vlm.get(field)
+    if field == "name":
+        return clean_name(a) == clean_name(v)
+    if field == "color":
+        return rules.same_color_family(a, v)
+    if field == "material":
+        return bool(rules.material_list(a)) and rules.material_list(a) == rules.material_list(v)
+    return is_match(field, answer, vlm)
 
 
 def vlm_value(field: str, vlm: dict) -> str:
@@ -128,9 +166,10 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
     agent = ClosetAgent(closet, budget)  # ask_user 없음 → 빈칸이 있으면 '질문 필요'
     done = [pid for pid in sorted(groups) if pid in results and pid in answers]
 
-    match_count = {f: 0 for f in COMPARE_FIELDS}
+    match_count = {f: 0 for f in COMPARE_FIELDS}        # 맞추기 전
+    match_after = {f: 0 for f in COMPARE_FIELDS}        # 맞춘 후
     total_count = {f: 0 for f in COMPARE_FIELDS}
-    diff_rows, blank_rows, price_rows, verdict_rows = [], [], [], []
+    diff_rows, fixed_rows, blank_rows, price_rows, verdict_rows = [], [], [], [], []
 
     for pid in done:
         answer, vlm = answers[pid], results[pid]
@@ -140,11 +179,18 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
                 blank_rows.append(f"| {pid} | {FIELD_NAMES[f]} | {vlm_value(f, vlm)} | |")
                 continue
             total_count[f] += 1
-            if is_match(f, answer, vlm):
-                match_count[f] += 1
-            else:
-                ans = won(answer[f]) if f == "price" else show(answer[f])
-                diff_rows.append(f"| {pid} | {FIELD_NAMES[f]} | {ans} | {vlm_value(f, vlm)} | |")
+            before, after = is_match(f, answer, vlm), is_match_after(f, answer, vlm)
+            match_count[f] += before   # True는 1, False는 0으로 더해짐
+            match_after[f] += after
+            ans = won(answer[f]) if f == "price" else show(answer[f])
+            row = f"| {pid} | {FIELD_NAMES[f]} | {ans} | {vlm_value(f, vlm)} |"
+            if not after:
+                note = ""
+                if f == "color" and vlm[f] is None:
+                    note = " 예상된 차이: 옵션 색이 캡처에 안 보임"
+                diff_rows.append(f"{row}{note} |")
+            elif not before:
+                fixed_rows.append(f"{row} |")  # 표기만 달라서 맞춘 것
 
         # 가격과 예산: 정가 기준과 최저가 기준의 예산 판정이 다르면 표시
         lp, low = vlm["list_price"], vlm["lowest_price"]
@@ -165,6 +211,9 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
         elif filled:
             # 정답표는 칸을 일부러 지워서 '질문 필요'인데, VLM이 그 칸을 채워서 다른 판정이 나온 경우
             compare = f"예상된 차이 (VLM이 의도된 빈칸 채움: {', '.join(filled)})"
+        elif "color" in result.asked_fields and vlm["color"] is None and "color" not in blanks:
+            # 여러 색 옵션 중 고른 색이 캡처에 안 보여서 VLM이 비워 둠 → 색을 물은 것은 맞는 동작
+            compare = "예상된 차이: 옵션 색이 캡처에 안 보임"
         else:
             compare = "**다름**"
         verdict_rows.append(f"| {pid} | {result.label} | {answer['closet_verdict']} | {compare} | "
@@ -177,18 +226,23 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
         f"- 비교한 상품: {len(done)}개 ({', '.join(done)})",
         f"- 남은 예산: {remaining:,}원", "",
         "## 1. 칸별 일치율", "",
-        "띄어쓰기·대소문자 차이는 같은 것으로 봅니다. 가격은 정가나 최저가 중 하나가 정답표와 같으면 일치입니다.",
-        "의도된 빈칸은 일치율에서 뺐습니다.", "",
-        "| 칸 | 일치 | 비교한 수 | 일치율 |", "| --- | --- | --- | --- |",
+        "- 맞추기 전: 띄어쓰기·대소문자 차이만 같은 것으로 봅니다.",
+        "- 맞춘 후: rules.py의 표기 맞추기 표(에이전트도 같은 표를 씀)로 비교합니다. 칸마다 방법은 오른쪽 칸에 적었습니다.",
+        "- 가격은 정가나 최저가 중 하나가 정답표와 같으면 일치입니다. 의도된 빈칸은 일치율에서 뺐습니다.", "",
+        "| 칸 | 비교한 수 | 맞추기 전 | 맞춘 후 | 맞추는 방법 |", "| --- | --- | --- | --- | --- |",
     ]
     for f in COMPARE_FIELDS:
         n = total_count[f]
-        rate = f"{match_count[f] / n:.0%}" if n else "-"
-        lines.append(f"| {FIELD_NAMES[f]} | {match_count[f]} | {n} | {rate} |")
-    lines += ["", "## 2. 다른 점", "",
+        rate = lambda k: f"{k}/{n} ({k / n:.0%})" if n else "-"
+        lines.append(f"| {FIELD_NAMES[f]} | {n} | {rate(match_count[f])} | {rate(match_after[f])} | "
+                     f"{AFTER_METHOD.get(f, '맞추기 전과 같음')} |")
+    lines += ["", "## 2. 다른 점 (맞춘 후에도 다른 것)", "",
               "'판단' 칸은 비워 두었습니다. 직접 채워 주세요 (예: VLM이 맞음 / 정답표가 맞음 / 표현만 다름).", "",
               "| 상품 | 칸 | 정답표 값 | VLM 값 | 판단 |", "| --- | --- | --- | --- | --- |",
               *(diff_rows or ["| - | - | 다른 점 없음 | | |"]),
+              "", "### 표기만 달라서 맞춘 것 (맞추는 규칙이 맞는지 확인용)", "",
+              "| 상품 | 칸 | 정답표 값 | VLM 값 | 판단 |", "| --- | --- | --- | --- | --- |",
+              *(fixed_rows or ["| - | - | 없음 | | |"]),
               "", "## 3. 의도된 빈칸 (일치율에서 뺌)", "",
               "정보 빠짐 그룹에서 정답표를 시험용으로 일부러 지운 칸입니다. VLM이 빈칸이어도 일치로 세지 않습니다.",
               "'캡처에 실제로 있음/없음' 칸은 비워 두었습니다. 캡처를 보고 직접 채워 주세요.", "",

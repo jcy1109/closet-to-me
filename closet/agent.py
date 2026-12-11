@@ -193,7 +193,7 @@ class ClosetAgent:
         if action == FIND_SIMILAR:
             notes["candidates"] = self._find_similar(p)
             if not notes["candidates"]:
-                group = rules.type_group(p.subtype) or p.subtype
+                group = rules.item_group(p.subtype, p.details) or p.subtype
                 kind = rules.hood_kind(p.subtype, p.material, p.details) if group == "후드티" else None
                 return f"'{kind or group}' 종류에서 비슷한 옷 없음"
             desc = ", ".join(f"{c.id}번({c.color} {c.subtype})" for c in notes["candidates"])
@@ -227,7 +227,8 @@ class ClosetAgent:
     def _find_similar(self, p: Product) -> list[ClothingItem]:
         """같은 대분류 + 같은 종류 묶음 + 핏이 충돌하지 않는 옷을 찾습니다."""
         category = rules.guess_category(p.subtype)
-        group = rules.type_group(p.subtype)
+        # item_group: 세부 종류로 묶음을 정하되, '티셔츠 + 디테일 후드'는 후드티 묶음 (규칙 A)
+        group = rules.item_group(p.subtype, p.details)
         p_fits = rules.fit_set(p.details)
         p_tags = (p.subtype, p.material, p.details)
         found = []
@@ -237,7 +238,7 @@ class ClosetAgent:
                 continue
             if item.category != category:
                 continue
-            if group is None or rules.type_group(item.subtype) != group:
+            if group is None or rules.item_group(item.subtype, item.details) != group:
                 continue
             # 규칙 A: 같은 묶음이라도 더 잘게 나눈 종류가 다르면 뺍니다.
             # 예: 얇은 후드 티셔츠 vs 도톰한 스웻 후드티

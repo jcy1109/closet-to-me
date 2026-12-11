@@ -11,29 +11,37 @@ from typing import Optional
 # 1. 색: 같은 색을 다르게 부르는 이름들을 하나로 묶기
 # ─────────────────────────────────────────────
 # 딕셔너리(dict): "대표 이름 → 같은 뜻의 이름 목록"
+# 영문 이름도 함께 둡니다. (VLM이 쇼핑몰 표기 그대로 "Blue", "IVORY"처럼 줄 때가 있어서)
+# 영문은 소문자로 적습니다. color_set()이 글자를 소문자로 바꾼 뒤 찾기 때문입니다.
 COLOR_GROUPS = {
     "검정": ["검정", "블랙", "black"],
     "회색": ["회색", "그레이", "grey", "gray"],
-    "연회색": ["연회색", "라이트 그레이", "라이트그레이"],
-    "차콜": ["차콜"],
-    "네이비": ["네이비", "남색"],
-    "브라운": ["브라운", "갈색", "밤색"],
-    "연브라운": ["연브라운"],
-    "베이지": ["베이지"],
-    "아이보리": ["아이보리", "크림"],
-    "흰색": ["흰색", "화이트"],
-    "연청": ["연청"],
+    "연회색": ["연회색", "라이트 그레이", "라이트그레이", "light grey", "light gray"],
+    "차콜": ["차콜", "charcoal"],
+    "네이비": ["네이비", "남색", "navy blue", "navy"],
+    "브라운": ["브라운", "갈색", "밤색", "brown"],
+    "연브라운": ["연브라운", "light brown"],
+    "베이지": ["베이지", "beige"],
+    "아이보리": ["아이보리", "크림", "ivory", "cream"],
+    "흰색": ["흰색", "화이트", "white"],
+    "연청": ["연청", "light blue"],
     "중청": ["중청"],
-    "진청": ["진청"],
-    "올리브": ["올리브", "카키"],
-    "핑크": ["핑크", "분홍"],
-    "퍼플": ["퍼플", "보라"],
-    "버건디": ["버건디", "와인"],
+    "진청": ["진청", "dark blue", "deep blue"],
+    # "청": 청(데님) 계열인데 연청/중청/진청 중 무엇인지 모를 때. 예: "Blue"
+    "청": ["청", "blue", "denim", "데님"],
+    "올리브": ["올리브", "카키", "olive", "khaki"],
+    "핑크": ["핑크", "분홍", "pink"],
+    "퍼플": ["퍼플", "보라", "purple"],
+    "버건디": ["버건디", "와인", "burgundy", "wine"],
 }
+
+# 색 '계열': 계열 이름 → 그 계열에 드는 대표 색들.
+# "청"(진하기 모름)은 연청·중청·진청 어느 것과도 같은 계열로 봅니다.
+COLOR_FAMILIES = {"청": {"연청", "중청", "진청"}}
 
 # 어떤 색과도 잘 어울리는 '기본색'. 코디 조합을 셀 때 씁니다.
 NEUTRAL_COLORS = {"검정", "회색", "연회색", "차콜", "네이비", "베이지", "아이보리",
-                  "흰색", "연청", "중청", "진청"}
+                  "흰색", "연청", "중청", "진청", "청"}
 
 
 def color_set(text: Optional[str]) -> set[str]:
@@ -54,6 +62,19 @@ def color_set(text: Optional[str]) -> set[str]:
             found.add(rep)
             rest = rest.replace(name, " ")  # 이미 찾은 부분은 지워서 두 번 안 잡히게
     return found
+
+
+def same_color_family(a: Optional[str], b: Optional[str]) -> bool:
+    """두 색 글자가 같은 색(또는 같은 계열)인지. 한쪽이라도 모르면 False.
+
+    예: "블랙" vs "Black" → True,  "Blue"(청) vs "진청" → True (청 계열)
+    """
+    sa, sb = color_set(a), color_set(b)
+    if not sa or not sb:
+        return False
+    # 계열 이름("청")은 그 계열의 색들로 넓혀서 비교합니다.
+    widen = lambda s: s | {c for fam in s if fam in COLOR_FAMILIES for c in COLOR_FAMILIES[fam]}
+    return sa == sb or bool(widen(sa) & widen(sb))
 
 
 # ─────────────────────────────────────────────
@@ -94,6 +115,21 @@ def type_group(subtype: Optional[str]) -> Optional[str]:
         if any(w in text for w in words):  # any: 하나라도 맞으면 True
             return group
     return None
+
+
+def item_group(subtype: Optional[str], details: Optional[str]) -> Optional[str]:
+    """세부 종류 + 디테일로 묶음을 정합니다. (규칙 A 보완)
+
+    기본은 type_group(세부 종류)와 같습니다. 딱 하나만 다릅니다:
+      세부 종류가 '티셔츠' 묶음이고 디테일에 "후드"가 있으면 → '후드티' 묶음
+      (= 그냥 붙는 티셔츠에 모자가 달린 옷. 예: 세부 종류 "긴팔 티셔츠", 디테일 "랩, 후드")
+    티셔츠 묶음일 때만 바꿉니다. 후드집업·후드 달린 아우터는 세부 종류로
+    이미 다른 묶음(후드집업, 패딩 등)이 정해지므로 여기서 바뀌지 않습니다.
+    """
+    group = type_group(subtype)
+    if group == "티셔츠" and details and "후드" in details:
+        return "후드티"
+    return group
 
 
 # 묶음 → 대분류(상의/하의/아우터)
@@ -145,33 +181,54 @@ def fit_set(details: Optional[str]) -> set[str]:
 # ─────────────────────────────────────────────
 # 4. 소재: 주 소재(가장 먼저 적힌 소재)를 묶음 이름으로
 # ─────────────────────────────────────────────
+# 영문 이름도 함께 둡니다. 예: "POLYESTER 100%" → 폴리, "Cotton" → 면 (소문자로 적음)
 MATERIAL_GROUPS = {
-    "면": ["면", "코튼", "cotton", "데님", "와플"],
-    "폴리": ["폴리", "poly"],
-    "나일론": ["나일론"],
-    "울": ["울", "캐시미어", "wool"],
-    "아크릴": ["아크릴"],
-    "레이온": ["레이온"],
-    "가죽/스웨이드": ["스웨이드", "레더", "가죽", "pu"],
-    "플리스": ["플리스", "후리스", "뽀글이"],
+    "면": ["면", "코튼", "cotton", "데님", "denim", "와플"],
+    "폴리": ["폴리에스터", "폴리에스테르", "폴리", "polyester", "poly"],
+    "나일론": ["나일론", "nylon"],
+    "울": ["울", "캐시미어", "wool", "cashmere"],
+    "아크릴": ["아크릴", "acrylic"],
+    "레이온": ["레이온", "비스코스", "rayon", "viscose"],
+    "가죽/스웨이드": ["스웨이드", "레더", "가죽", "pu", "suede", "leather"],
+    "플리스": ["플리스", "후리스", "뽀글이", "fleece"],
+    # 스판: '폴리우레탄'은 이름에 '폴리'가 들어 있지만 폴리에스터가 아니라 스판입니다.
+    "스판": ["스판", "폴리우레탄", "spandex", "polyurethane", "elastane"],
 }
+
+
+def material_list(text: Optional[str]) -> list[str]:
+    """소재 글자에 나온 소재 묶음들을 '적힌 순서대로' 돌려줍니다.
+
+    예: "폴리 90 레이온 10" → ["폴리", "레이온"],  "POLYESTER 100%" → ["폴리"]
+    긴 이름부터 찾고, 찾은 자리는 같은 길이의 빈칸으로 덮습니다.
+    그래야 "폴리우레탄"이 "폴리"로 한 번 더 잡히지 않고, 위치(순서)도 그대로 남습니다.
+    """
+    if not text:
+        return []
+    rest = text.lower()
+    pairs = [(w, g) for g, words in MATERIAL_GROUPS.items() for w in words]
+    pairs.sort(key=lambda p: len(p[0]), reverse=True)  # 긴 이름부터
+    found = []  # (위치, 묶음 이름)
+    for word, group in pairs:
+        pos = rest.find(word)  # find: 없으면 -1
+        while pos != -1:
+            found.append((pos, group))
+            rest = rest[:pos] + " " * len(word) + rest[pos + len(word):]
+            pos = rest.find(word)
+    ordered = []
+    for _, group in sorted(found):  # 위치 순으로 정렬 (튜플은 앞 칸부터 비교)
+        if group not in ordered:
+            ordered.append(group)
+    return ordered
 
 
 def main_material(text: Optional[str]) -> Optional[str]:
     """소재 글자에서 '가장 앞에 적힌' 소재의 묶음 이름을 돌려줍니다.
 
-    예: "폴리 90 레이온 10" → "폴리",  "면(추정)" → "면"
+    예: "폴리 90 레이온 10" → "폴리",  "면(추정)" → "면",  "POLYESTER 100%" → "폴리"
     """
-    if not text:
-        return None
-    low = text.lower()
-    best = None  # (위치, 묶음 이름)
-    for group, words in MATERIAL_GROUPS.items():
-        for w in words:
-            pos = low.find(w)  # find: 없으면 -1
-            if pos != -1 and (best is None or pos < best[0]):
-                best = (pos, group)
-    return best[1] if best else None
+    found = material_list(text)
+    return found[0] if found else None
 
 
 # ─────────────────────────────────────────────
@@ -253,12 +310,13 @@ def hood_kind(subtype: Optional[str], material: Optional[str],
     """후드 종류를 '후드 티셔츠' 또는 '스웻 후드티'로 나눕니다. 모르면 None.
 
     단서는 아래 순서로, 먼저 결정되는 것을 씁니다. (상품 이름은 쓰지 않음)
-      ① 세부 종류에 "티셔츠"/"tee"가 함께 적혀 있으면 → 후드 티셔츠
+      ① 세부 종류에 "티셔츠"/"tee"가 함께 적혀 있거나, 세부 종류가 '티셔츠' 묶음이면
+         (디테일의 "후드"로 후드티 묶음에 온 경우) → 후드 티셔츠
       ② 소재·디테일에 두께 단어가 있으면 → 도톰(스웻) / 얇음(티셔츠)
       ③ 그래도 모르면 주 소재: 면이면 스웻, 면이 아니면 후드 티셔츠
     """
     sub = (subtype or "").lower()
-    if "티셔츠" in sub or "tee" in sub:
+    if "티셔츠" in sub or "tee" in sub or type_group(subtype) == "티셔츠":
         return "후드 티셔츠"
     text = f"{material or ''} {details or ''}"
     if any(w in text for w in THICK_WORDS):
