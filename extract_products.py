@@ -22,7 +22,7 @@ from pathlib import Path
 
 from closet import rules
 from closet.agent import ClosetAgent, Product
-from closet.extract import (CAPTURE_DIR, MAX_CALLS_PER_RUN, MODEL, CallLimitReached,
+from closet.extract import (CAPTURE_DIR, MAX_CALLS_PER_RUN, MODEL, PROMPT_VERSION, CallLimitReached,
                             ProductExtractor, RateLimitStop, ApiCallFailed, cache_key, group_captures)
 from closet.models import load_closet
 
@@ -74,7 +74,8 @@ def is_match(field: str, answer: dict, vlm: dict) -> bool:
 
 # 상품명 말머리: [당일배송], (3color), 맨 앞의 "*new in /" 같은 것
 NAME_TAGS = [r"\[[^\]]*\]",            # [ ... ] 대괄호 묶음
-             r"\(\s*\d+\s*colou?rs?\s*\)",  # (3color)
+             r"\*[^*|/]*\*",              # *단독* 처럼 별표 두 개로 감싼 것
+             r"\(\s*\d+\s*(c|colou?rs?)\s*\)",  # (3color), (3c)
              r"^\s*\*[^/|]*[/|]"]      # 맨 앞 "*new in /" 또는 "*new in |"
 
 
@@ -90,8 +91,9 @@ def clean_name(name):
 # 맞춘 후 비교 방법 (표에 설명으로도 씀). 여기 없는 칸은 맞추기 전과 같은 방법.
 AFTER_METHOD = {
     "name": "말머리([당일배송] 등) 떼고 띄어쓰기 무시",
-    "color": "영문↔한글 색 표 + 청 계열 (rules.same_color_family)",
+    "color": "영문↔한글 색 표 + 청 계열 (rules.same_color_family). VLM이 두 색 이상을 주면 불일치",
     "material": "영문↔한글 소재 표, 적힌 소재 순서 비교 (rules.material_list)",
+    "details": "큰 디테일(비침·노출·장식, rules.big_details)을 같게 잡았는지. VLM 빈칸은 불일치",
 }
 
 
@@ -101,7 +103,15 @@ def is_match_after(field: str, answer: dict, vlm: dict) -> bool:
     if field == "name":
         return clean_name(a) == clean_name(v)
     if field == "color":
+        # 옵션 색을 여러 개 늘어놓은 답(예: "네이비, 크림")은 일치로 세지 않음
+        if len(rules.color_set(v)) > 1 and len(rules.color_set(a)) <= 1:
+            return False
         return rules.same_color_family(a, v)
+    if field == "details":
+        # 디테일은 표현이 제각각이라, 판정에 쓰이는 '큰 디테일'을 같게 잡았는지 봄
+        if v is None:
+            return a is None
+        return set(rules.big_details(a)) == set(rules.big_details(v))
     if field == "material":
         return bool(rules.material_list(a)) and rules.material_list(a) == rules.material_list(v)
     return is_match(field, answer, vlm)
@@ -151,7 +161,7 @@ def extract_all(groups, cache: dict, cache_path: Path, client=None) -> dict:
             break
         results[pid] = result
         cache[key] = {"product_id": pid, "files": [c.name for c in captures],
-                      "model": MODEL, "result": result}
+                      "model": MODEL, "prompt_version": PROMPT_VERSION, "result": result}
         # 하나 끝날 때마다 저장 (중간에 멈춰도 결과가 남게)
         cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  ✓ {pid}: 캡처 {len(captures)}장 [{names}] → 호출 1번")
@@ -222,7 +232,7 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
     lines = [
         "# VLM 추출 검증표", "",
         f"- 날짜: {datetime.now():%Y-%m-%d %H:%M}",
-        f"- 모델: `{MODEL}`",
+        f"- 모델: `{MODEL}`, 지시문 버전: {PROMPT_VERSION}",
         f"- 비교한 상품: {len(done)}개 ({', '.join(done)})",
         f"- 남은 예산: {remaining:,}원", "",
         "## 1. 칸별 일치율", "",

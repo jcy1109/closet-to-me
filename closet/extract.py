@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Optional
 
 MODEL = "gemini-3.5-flash-lite"
+# 지시문(PROMPT) 버전. 지시문을 바꾸면 이 값도 올립니다 → 캐시 키가 바뀌어 옛 결과를 쓰지 않음
+#   v1: 처음 지시문
+#   v2: 색은 옵션의 '선택 표시'에서만 읽기. 모델 사진 속 옷 색은 금지 (v1에서 추측이 나와서)
+PROMPT_VERSION = "v2"
 MAX_CALLS_PER_RUN = 6  # 한 번 실행에 최대 호출 횟수 = 최대 상품 수 (한도 확인 전 임시 안전장치)
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -55,7 +59,7 @@ PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품
   "list_price": 정가 (할인 전 가격). 숫자만, 예: 59000. 할인이 없으면 판매가,
   "lowest_price": 화면에 보이는 가장 낮은 가격 (할인가·쿠폰가 등). 숫자만,
   "subtype": 옷의 세부 종류. 예: 스커트, 긴팔 티셔츠, 후드집업, 트레이닝 팬츠, 코트(아우터),
-  "color": 색. 예: 블랙, 차콜, 연청,
+  "color": 옵션 목록에서 '선택 표시된' 색 하나. 예: 블랙, 차콜, 연청,
   "material": 소재와 혼용률. 예: "폴리 90 레이온 10",
   "details": 핏·넥라인·기장·무늬 같은 디자인 특징을 쉼표로. 예: "루즈핏, 브이넥, 미디 기장"
 }
@@ -63,7 +67,10 @@ PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품
 규칙:
 - 화면에 없는 정보는 절대 추측하지 말고 null 로 두세요.
   특히 소재(material)는 '소재/혼용률' 표기가 어느 이미지에도 없으면 반드시 null 입니다.
-- 색 옵션이 여러 개이고 어떤 색인지 화면에서 정해지지 않았으면 color 는 null 입니다.
+- 색(color)은 옵션 목록에서 '선택 표시'가 된 색에서만 읽으세요.
+  선택 표시란: 체크 표시, 테두리나 강조 표시, "선택:" 같은 글자로 고른 색이 적힌 것.
+  모델 사진이나 상품 사진 속 옷의 색은 절대 color 에 쓰지 마세요.
+  선택 표시가 없으면 color 는 반드시 null 입니다.
 - JSON 하나만 답하세요. 다른 설명은 쓰지 마세요."""
 
 
@@ -159,12 +166,13 @@ def group_captures(capture_dir: Path = CAPTURE_DIR):
 
 
 def cache_key(product_id: str, captures: list[Capture]) -> str:
-    """캐시 키 = 상품 번호 + 이미지 내용 해시.
+    """캐시 키 = 상품 번호 + 지시문 버전 + 이미지 내용 해시. 예: "T06:v2:a459d1e1..."
 
-    캡처를 바꾸거나 한 장 더 넣으면 키가 바뀌어서 다시 뽑게 됩니다.
+    캡처를 바꾸거나 한 장 더 넣거나, 지시문 버전을 올리면 키가 바뀌어서 다시 뽑게 됩니다.
+    (v1 때의 키에는 버전이 없습니다. 예: "T06:a459d1e1..." → 옛 결과는 그대로 남아 비교에 씀)
     """
     joined = "".join(sorted(c.sha256 for c in captures))
-    return f"{product_id}:{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
+    return f"{product_id}:{PROMPT_VERSION}:{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
 
 
 def read_api_key() -> Optional[str]:

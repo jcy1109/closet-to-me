@@ -87,7 +87,7 @@ TYPE_GROUPS = [
     ("패딩", ["패딩"]),
     ("무스탕", ["무스탕"]),
     ("스웨이드 재킷", ["스웨이드", "라이더"]),
-    ("트랙 재킷", ["트랙 재킷", "져지", "저지"]),
+    ("트랙 재킷", ["트랙 재킷", "트랙탑", "트랙 탑", "져지", "저지"]),
     ("코트", ["코트"]),
     ("플리스", ["플리스"]),
     ("편한 바지", ["스웨트 팬츠", "트레이닝 팬츠", "트랙 팬츠", "조거"]),
@@ -158,6 +158,78 @@ def guess_category(subtype: Optional[str]) -> Optional[str]:
 
 
 # ─────────────────────────────────────────────
+# 2-1. 애매한 세부 종류 좁히기
+#      "자켓", "와이드팬츠"처럼 대분류는 알지만 묶음은 모르는 종류.
+#      VLM이 상품명의 마지막 단어만 적을 때 자주 나옵니다.
+# ─────────────────────────────────────────────
+# (대분류, 그 대분류를 뜻하는 애매한 단어들)
+AMBIGUOUS_TYPES = [
+    ("아우터", ["재킷", "점퍼", "아우터"]),   # normalize()가 "자켓"을 "재킷"으로 바꿔 줌
+    ("하의", ["팬츠", "바지"]),
+]
+
+# 소재만으로 묶음을 좁힐 수 있을 때: 주 소재 → 묶음 (아우터일 때만 씀)
+MATERIAL_TYPE_HINTS = {"가죽/스웨이드": "스웨이드 재킷"}
+
+
+def ambiguous_category(subtype: Optional[str]) -> Optional[str]:
+    """애매한 종류 단어가 있으면 그 대분류를, 없으면 None을 돌려줍니다."""
+    text = normalize(subtype or "")
+    for category, words in AMBIGUOUS_TYPES:
+        if any(w in text for w in words):
+            return category
+    return None
+
+
+def group_in_text(text: Optional[str], category: str) -> Optional[str]:
+    """글자 안에서 '같은 대분류'의 종류 단어를 찾아 묶음을 돌려줍니다.
+
+    대분류가 다른 묶음은 보지 않습니다.
+    예: 아우터인 "데님 자켓"의 "데님"이 청바지(하의)로 가지 않게.
+    """
+    low = normalize(text or "")
+    for group, words in TYPE_GROUPS:
+        if GROUP_CATEGORY.get(group) == category and any(w in low for w in words):
+            return group
+    return None
+
+
+def resolve_group(subtype: Optional[str], details: Optional[str] = None,
+                  material: Optional[str] = None, name: Optional[str] = None):
+    """상품의 묶음을 정합니다. (묶음 또는 None, 어떻게 정했는지 설명)을 돌려줍니다.
+
+    ① 세부 종류(+디테일 후드)로 묶음이 정해지면 그대로 씁니다. (item_group)
+    ② 애매한 종류(자켓·점퍼·팬츠 등)면 같은 대분류 안에서 좁힙니다.
+       상품명 속 단어 → 소재·디테일 속 단어 → 주 소재(가죽/스웨이드) 순서
+    ③ 그래도 모르면 None → 에이전트가 종류를 묻습니다. (절대 추천으로 가지 않음)
+    """
+    group = item_group(subtype, details)
+    if group:
+        return group, ""
+    if not subtype:
+        return None, "세부 종류를 모름"
+    category = ambiguous_category(subtype)
+    if category is None:
+        return None, f"'{subtype}'은(는) 종류 묶음 표에 없음"
+    for source, text in (("상품명", name), ("소재·디테일", f"{material or ''} {details or ''}")):
+        group = group_in_text(text, category)
+        if group:
+            return group, f"'{subtype}'은(는) 애매해서 {source}의 단어로 '{group}' 묶음으로 좁힘"
+    hint = MATERIAL_TYPE_HINTS.get(main_material(material))
+    if hint and GROUP_CATEGORY.get(hint) == category:
+        return hint, f"'{subtype}'은(는) 애매해서 소재({material})로 '{hint}' 묶음으로 좁힘"
+    return None, f"'{subtype}'은(는) 애매한데 상품명·소재로도 묶음을 좁힐 수 없음"
+
+
+def resolve_category(subtype: Optional[str], group: Optional[str]) -> Optional[str]:
+    """대분류. 세부 종류로 묶음을 알면 지금까지와 같고(guess_category),
+    애매한 종류를 좁힌 경우에는 좁힌 묶음의 대분류를 씁니다."""
+    if type_group(subtype) is None and group in GROUP_CATEGORY:
+        return GROUP_CATEGORY[group]
+    return guess_category(subtype)
+
+
+# ─────────────────────────────────────────────
 # 3. 핏: 넉넉한 핏 / 슬림 / 플레어 / 기본핏
 # ─────────────────────────────────────────────
 # 정규식(re): 글자 패턴 찾기.  (?!\s*(넥|포켓)) 은 "뒤에 (띄어쓰기 후) 넥/포켓이 오면 제외".
@@ -192,7 +264,7 @@ MATERIAL_GROUPS = {
     "가죽/스웨이드": ["스웨이드", "레더", "가죽", "pu", "suede", "leather"],
     "플리스": ["플리스", "후리스", "뽀글이", "fleece"],
     # 스판: '폴리우레탄'은 이름에 '폴리'가 들어 있지만 폴리에스터가 아니라 스판입니다.
-    "스판": ["스판", "폴리우레탄", "spandex", "polyurethane", "elastane"],
+    "스판": ["스판", "폴리우레탄", "spandex", "span", "polyurethane", "elastane"],
 }
 
 

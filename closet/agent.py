@@ -136,7 +136,16 @@ class ClosetAgent:
         if "candidates" not in notes:
             if not p.subtype:
                 return ASK, "비슷한 옷을 찾으려면 어떤 종류의 옷인지 알아야 함", ["subtype"]
-            return FIND_SIMILAR, "예산 안이므로, 이미 비슷한 옷이 있는지 봐야 함", None
+            group, how = self._resolve(p)
+            if group is None:
+                # 묶음 표에 없는 종류: '비슷한 옷 없음 → 추천'으로 가면 안 되므로 종류를 물음
+                if notes.get("asked_subtype"):
+                    return DECIDE, f"{how}. 종류를 물었지만 여전히 묶음을 알 수 없어 판정하지 않음", Result(
+                        verdict="질문 필요", label="질문 필요",
+                        question=rules.QUESTIONS["subtype"], asked_fields=["subtype"])
+                return ASK, f"{how}. 묶음을 모르면 비슷한 옷을 찾을 수 없으므로 추천하지 않고 종류를 물음", ["subtype"]
+            reason = "예산 안이므로, 이미 비슷한 옷이 있는지 봐야 함"
+            return FIND_SIMILAR, reason + (f" ({how})" if how else ""), None
 
         candidates: list[ClothingItem] = notes["candidates"]
         if "comparison" in notes:
@@ -193,7 +202,7 @@ class ClosetAgent:
         if action == FIND_SIMILAR:
             notes["candidates"] = self._find_similar(p)
             if not notes["candidates"]:
-                group = rules.item_group(p.subtype, p.details) or p.subtype
+                group = self._resolve(p)[0] or p.subtype
                 kind = rules.hood_kind(p.subtype, p.material, p.details) if group == "후드티" else None
                 return f"'{kind or group}' 종류에서 비슷한 옷 없음"
             desc = ", ".join(f"{c.id}번({c.color} {c.subtype})" for c in notes["candidates"])
@@ -217,6 +226,8 @@ class ClosetAgent:
                 return f"질문함: \"{question}\" → 아직 답 없음"
             # 답을 받으면 첫 번째 빈칸에 채웁니다. (한 번에 하나씩 묻는 화면을 가정)
             setattr(p, fields[0], answer)  # setattr: 칸 이름(글자)으로 값을 넣는 함수
+            if fields[0] == "subtype":
+                notes["asked_subtype"] = True  # 종류는 한 번만 묻기 (끝없이 묻지 않게)
             return f"질문함: \"{question}\" → 답: {answer}"
 
         raise ValueError(f"모르는 행동: {action}")
@@ -224,11 +235,17 @@ class ClosetAgent:
     # ─────────────────────────────────────
     # 행동별 세부 규칙
     # ─────────────────────────────────────
+    @staticmethod  # staticmethod: self(객체)를 쓰지 않는 함수
+    def _resolve(p: Product):
+        """상품의 (묶음, 이유). 애매한 종류는 상품명·소재로 좁힘 (rules.resolve_group)"""
+        return rules.resolve_group(p.subtype, p.details, p.material, p.name)
+
     def _find_similar(self, p: Product) -> list[ClothingItem]:
         """같은 대분류 + 같은 종류 묶음 + 핏이 충돌하지 않는 옷을 찾습니다."""
-        category = rules.guess_category(p.subtype)
-        # item_group: 세부 종류로 묶음을 정하되, '티셔츠 + 디테일 후드'는 후드티 묶음 (규칙 A)
-        group = rules.item_group(p.subtype, p.details)
+        # 묶음: 세부 종류로 정하되, '티셔츠 + 디테일 후드'는 후드티 묶음 (규칙 A),
+        #       애매한 종류(자켓 등)는 상품명·소재로 좁힘 (rules.resolve_group)
+        group, _ = self._resolve(p)
+        category = rules.resolve_category(p.subtype, group)
         p_fits = rules.fit_set(p.details)
         p_tags = (p.subtype, p.material, p.details)
         found = []
@@ -303,7 +320,7 @@ class ClosetAgent:
         - 계절이 하나라도 겹쳐야 함
         - 색: 둘 중 하나가 기본색이거나 같은 색이면 어울린다고 봄
         """
-        category = rules.guess_category(p.subtype)
+        category = rules.resolve_category(p.subtype, self._resolve(p)[0])
         seasons = set(rules.guess_seasons(p.material, p.details) or [])
         p_colors = rules.color_set(p.color)
         partner = {"상의": {"하의"}, "하의": {"상의"}, "아우터": {"상의", "하의"}}[category]
