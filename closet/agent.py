@@ -37,13 +37,17 @@ class Product:
     color: Optional[str] = None
     material: Optional[str] = None
     details: Optional[str] = None
+    # 사진 속 색 목록 (참고용). 색(color)을 모를 때 '고르기 질문'에만 씁니다.
+    # 이 값으로 색을 정해 판정하지는 않습니다. (추측 금지)
+    photo_colors: list[str] = field(default_factory=list)
 
     @classmethod  # classmethod: 객체 없이 Product.from_dict(...)로 부르는 함수
     def from_dict(cls, d: dict) -> "Product":
         """딕셔너리에서 상품 칸만 골라 Product를 만듭니다. (정답 칸은 읽지 않음)"""
         return cls(id=d["id"], name=d.get("name", ""), price=d.get("price"),
                    subtype=d.get("subtype"), color=d.get("color"),
-                   material=d.get("material"), details=d.get("details"))
+                   material=d.get("material"), details=d.get("details"),
+                   photo_colors=list(d.get("photo_colors") or []))
 
 
 @dataclass
@@ -76,9 +80,11 @@ class ClosetAgent:
     MAX_STEPS = 10  # 혹시 규칙 실수로 끝없이 돌지 않게 하는 안전장치
 
     def __init__(self, closet: list[ClothingItem], budget: dict,
-                 ask_user: Optional[Callable[[str], Optional[str]]] = None):
+                 ask_user: Optional[Callable[[str, list[str]], Optional[str]]] = None):
         """
-        ask_user: 질문을 받으면 답을 돌려주는 함수. (나중에 화면에서 쓸 자리)
+        ask_user: 질문을 받으면 답을 돌려주는 함수. (화면이나 '가상 사용자'가 들어갈 자리)
+                  ask_user(질문 문장, 묻는 칸 이름 목록) 모양으로 부릅니다.
+                  예: ask_user("정확한 색이 뭐예요?", ["color"]) → "블랙"
                   없으면(None) 답을 못 받으니 '질문 필요'로 판정하고 멈춥니다.
         """
         self.closet = closet
@@ -119,7 +125,7 @@ class ClosetAgent:
             fields = notes["unanswered"]
             return DECIDE, "빠진 정보를 알아야 다음 단계로 갈 수 있는데 아직 답이 없음", Result(
                 verdict="질문 필요", label="질문 필요",
-                question=" ".join(rules.QUESTIONS[f] for f in fields),
+                question=self._question(fields, p),
                 asked_fields=fields,
                 evidence_items=[c.id for c in notes.get("candidates", [])])
 
@@ -219,11 +225,14 @@ class ClosetAgent:
 
         if action == ASK:
             fields: list[str] = extra
-            question = " ".join(rules.QUESTIONS[f] for f in fields)
-            answer = self.ask_user(question) if self.ask_user else None
+            question = self._question(fields, p)
+            answer = self.ask_user(question, fields) if self.ask_user else None
             if not answer:
                 notes["unanswered"] = fields
                 return f"질문함: \"{question}\" → 아직 답 없음"
+            # "이 색으로 살 거예요?"에 '네'라고 하면 → 사진 속 그 색으로 정함
+            if fields[0] == "color" and len(p.photo_colors) == 1 and answer.strip().lower() in rules.YES_WORDS:
+                answer = p.photo_colors[0]
             # 답을 받으면 첫 번째 빈칸에 채웁니다. (한 번에 하나씩 묻는 화면을 가정)
             setattr(p, fields[0], answer)  # setattr: 칸 이름(글자)으로 값을 넣는 함수
             if fields[0] == "subtype":
@@ -235,6 +244,17 @@ class ClosetAgent:
     # ─────────────────────────────────────
     # 행동별 세부 규칙
     # ─────────────────────────────────────
+    @staticmethod
+    def _question(fields: list[str], p: Product) -> str:
+        """빈칸 목록 → 질문 문장. 색은 사진 속 색이 있으면 '고르기 질문'으로 바꿈"""
+        parts = []
+        for f in fields:
+            if f == "color" and not p.color:
+                parts.append(rules.color_choice_question(p.photo_colors))
+            else:
+                parts.append(rules.QUESTIONS[f])
+        return " ".join(parts)
+
     @staticmethod  # staticmethod: self(객체)를 쓰지 않는 함수
     def _resolve(p: Product):
         """상품의 (묶음, 이유). 애매한 종류는 상품명·소재로 좁힘 (rules.resolve_group)"""

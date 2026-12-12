@@ -365,6 +365,25 @@ QUESTIONS = {
     "details": "어떤 디테일(핏, 넥라인, 장식)이 있어요?",
 }
 
+# '네'처럼 받아들이는 대답 (사진 속 색이 하나일 때 "이 색으로 살 거예요?"에 대한 답)
+YES_WORDS = {"네", "예", "응", "어", "맞아요", "맞아", "yes", "y"}
+
+
+def color_choice_question(photo_colors: list[str]) -> str:
+    """선택한 색을 모를 때, 사진 속 색으로 '고르기 질문'을 만듭니다.
+
+    사진 속 색으로 색을 정해 버리지 않고(추측 금지), 사용자에게 고르게 합니다.
+      하나: "사진 속 색은 블랙인데, 이 색으로 살 거예요?"
+      여러 개: "블랙, 브라운 중 어떤 색으로 살 거예요?"
+      없음: 원래 질문 "정확한 색이 뭐예요?"
+    """
+    if len(photo_colors) == 1:
+        return f"사진 속 색은 {photo_colors[0]}인데, 이 색으로 살 거예요?"
+    if len(photo_colors) > 1:
+        return f"{', '.join(photo_colors)} 중 어떤 색으로 살 거예요?"
+    return QUESTIONS["color"]
+
+
 # 옷장에서 이 세부 종류가 적힌 옷은 정보가 불확실하니 비슷한 옷 찾기에서 뺍니다.
 UNSURE_SUBTYPES = {"확인 필요", ""}
 

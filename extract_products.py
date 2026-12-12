@@ -33,7 +33,44 @@ CACHE_FILE = DATA / "vision_cache.json"  # .gitignore 에 등록됨
 # 정답표와 비교할 칸 (price 는 정가·최저가 중 하나와 같으면 일치로 봄)
 COMPARE_FIELDS = ("name", "price", "subtype", "color", "material", "details")
 FIELD_NAMES = {"name": "상품명", "price": "가격", "subtype": "세부 종류",
-               "color": "색", "material": "소재", "details": "디테일"}
+               "color": "선택한 색", "material": "소재", "details": "디테일"}
+
+
+def as_vlm(result: dict) -> dict:
+    """VLM 결과를 검증 표에서 쓰는 모양으로 맞춥니다.
+
+    v3부터 색이 두 칸입니다: selected_color(글자로 적힌 고른 색), photo_colors(사진 속 색 목록).
+    표와 에이전트는 color = 선택한 색 으로 씁니다. v1·v2 결과(color 한 칸)도 그대로 읽힙니다.
+    """
+    vlm = dict(result)  # dict(...): 원본을 바꾸지 않게 복사
+    if "selected_color" in vlm:
+        vlm["color"] = vlm["selected_color"]
+    vlm.setdefault("photo_colors", [])  # setdefault: 칸이 없을 때만 기본값을 넣음
+    return vlm
+
+
+def photo_color_match(answer_color, photo_colors: list[str]) -> bool:
+    """내가 고른 색(정답표)이 사진 속 색 목록에 들어 있는지."""
+    return any(rules.same_color_family(answer_color, c) for c in photo_colors)
+
+
+def make_virtual_user(answer: dict):
+    """가상 사용자: 에이전트가 '색'을 물으면 정답표의 색으로 대답합니다.
+
+    - 색 말고 다른 질문(소재, 종류 등)에는 대답하지 않습니다 (None).
+    - 정보 빠짐 그룹의 '의도된 빈칸'에는 대답하지 않습니다.
+    - 질문 문장은 asked 목록에 모아 둡니다 (질문 수 세기용).
+    """
+    blanks = intended_blanks(answer)
+    asked = []
+
+    def ask(question: str, fields: list[str]):
+        asked.append(question)
+        if fields and fields[0] == "color" and "color" not in blanks and answer["color"]:
+            return answer["color"]
+        return None
+
+    return ask, asked
 
 
 # '정보 빠짐' 그룹은 시험용으로 정답표 칸을 일부러 지운 상품입니다.
@@ -120,6 +157,8 @@ def is_match_after(field: str, answer: dict, vlm: dict) -> bool:
 def vlm_value(field: str, vlm: dict) -> str:
     if field == "price":
         return f"정가 {won(vlm['list_price'])} / 최저가 {won(vlm['lowest_price'])}"
+    if field == "color" and vlm.get("photo_colors"):
+        return f"{show(vlm['color'])} (사진 속 색: {', '.join(vlm['photo_colors'])})"
     return show(vlm[field])
 
 
@@ -180,10 +219,20 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
     match_after = {f: 0 for f in COMPARE_FIELDS}        # 맞춘 후
     total_count = {f: 0 for f in COMPARE_FIELDS}
     diff_rows, fixed_rows, blank_rows, price_rows, verdict_rows = [], [], [], [], []
+    photo_total = photo_match = guesses = 0    # 사진 속 색 일치, 추측 개수
+    guess_ids = []
+    correct_alone = correct_user = total_questions = 0   # 판정 정확도, 질문 수
 
     for pid in done:
-        answer, vlm = answers[pid], results[pid]
+        answer, vlm = answers[pid], as_vlm(results[pid])
         blanks = intended_blanks(answer)
+        if "color" not in blanks:
+            photo_total += 1
+            photo_match += photo_color_match(answer["color"], vlm["photo_colors"])
+            # 추측 = '선택한 색'을 적었는데 내가 고른 색과 다름 (사진 속 색은 세지 않음)
+            if vlm["color"] is not None and not is_match_after("color", answer, vlm):
+                guesses += 1
+                guess_ids.append(pid)
         for f in COMPARE_FIELDS:
             if f in blanks:
                 blank_rows.append(f"| {pid} | {FIELD_NAMES[f]} | {vlm_value(f, vlm)} | |")
@@ -197,7 +246,7 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
             if not after:
                 note = ""
                 if f == "color" and vlm[f] is None:
-                    note = " 예상된 차이: 옵션 색이 캡처에 안 보임"
+                    note = " 예상된 차이: 선택한 색이 글자로 없음 → 고르기 질문"
                 diff_rows.append(f"{row}{note} |")
             elif not before:
                 fixed_rows.append(f"{row} |")  # 표기만 달라서 맞춘 것
@@ -210,24 +259,33 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
                           f"{over(lp) or '-'} | {over(low) or '-'} | {changed} |")
 
         # 에이전트 판정 (VLM 정보 사용, 가격은 정가 기준 / 정가가 없으면 최저가)
-        info = {k: vlm[k] for k in ("subtype", "color", "material", "details")}
-        product = Product(id=pid, name=vlm["name"] or pid, price=lp if lp is not None else low, **info)
-        result = agent.run(product)
-        # 판정 비교는 괄호 앞 단어만 봅니다. 예: "비추천 (예산 초과)" = "비추천"
-        mine, theirs = result.label.split("(")[0].strip(), answer["closet_verdict"].split("(")[0].strip()
+        # Product를 새로 만드는 함수 (질문에 답을 받으면 칸이 채워지므로 판정마다 새로 만듦)
+        make = lambda: Product(id=pid, name=vlm["name"] or pid, price=lp if lp is not None else low,
+                               subtype=vlm["subtype"], color=vlm["color"], material=vlm["material"],
+                               details=vlm["details"], photo_colors=list(vlm["photo_colors"]))
+        word = lambda label: label.split("(")[0].strip()  # 괄호 앞 단어만. "비추천 (예산 초과)" → "비추천"
+        theirs = word(answer["closet_verdict"])
+
+        # ① 질문 없이 (대답해 줄 사람 없음)
+        alone = agent.run(make())
+        correct_alone += word(alone.label) == theirs
+
+        # ② 가상 사용자와 끝까지 (색 질문에만 정답표 색으로 대답)
+        virtual_user, asked = make_virtual_user(answer)
+        result = ClosetAgent(closet, budget, ask_user=virtual_user).run(make())
+        mine = word(result.label)
+        correct_user += mine == theirs
+        total_questions += len(asked)
         filled = [FIELD_NAMES[f] for f in blanks if vlm.get(f) is not None]
         if mine == theirs:
             compare = "같음"
         elif filled:
             # 정답표는 칸을 일부러 지워서 '질문 필요'인데, VLM이 그 칸을 채워서 다른 판정이 나온 경우
             compare = f"예상된 차이 (VLM이 의도된 빈칸 채움: {', '.join(filled)})"
-        elif "color" in result.asked_fields and vlm["color"] is None and "color" not in blanks:
-            # 여러 색 옵션 중 고른 색이 캡처에 안 보여서 VLM이 비워 둠 → 색을 물은 것은 맞는 동작
-            compare = "예상된 차이: 옵션 색이 캡처에 안 보임"
         else:
             compare = "**다름**"
-        verdict_rows.append(f"| {pid} | {result.label} | {answer['closet_verdict']} | {compare} | "
-                            f"{show(result.question) if result.question else ''} |")
+        verdict_rows.append(f"| {pid} | {answer['closet_verdict']} | {alone.label} | {result.label} | "
+                            f"{len(asked)} | {show(' / '.join(asked)) if asked else ''} | {compare} |")
 
     lines = [
         "# VLM 추출 검증표", "",
@@ -246,6 +304,12 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
         rate = lambda k: f"{k}/{n} ({k / n:.0%})" if n else "-"
         lines.append(f"| {FIELD_NAMES[f]} | {n} | {rate(match_count[f])} | {rate(match_after[f])} | "
                      f"{AFTER_METHOD.get(f, '맞추기 전과 같음')} |")
+    pct = lambda k, n: f"{k}/{n} ({k / n:.0%})" if n else "-"
+    lines += [f"| 사진 속 색 (참고) | {photo_total} | - | {pct(photo_match, photo_total)} | "
+              "내가 고른 색(정답표)이 사진 속 색 목록에 들어 있는지 |",
+              "", f"- **추측** (선택한 색을 적었는데 내가 고른 색과 다름): {guesses}개"
+              + (f" ({', '.join(guess_ids)})" if guess_ids else ""),
+              "  사진 속 색은 참고용이라 추측으로 세지 않습니다. 의도된 빈칸(T08 색)은 뺐습니다."]
     lines += ["", "## 2. 다른 점 (맞춘 후에도 다른 것)", "",
               "'판단' 칸은 비워 두었습니다. 직접 채워 주세요 (예: VLM이 맞음 / 정답표가 맞음 / 표현만 다름).", "",
               "| 상품 | 칸 | 정답표 값 | VLM 값 | 판단 |", "| --- | --- | --- | --- | --- |",
@@ -263,9 +327,17 @@ def build_report(groups, skipped, results: dict, answers: dict, closet, budget,
               "| 상품 | 정답표 가격 | 정가 | 가장 낮은 가격 | 정가 기준 | 최저가 기준 | 판정 |",
               "| --- | --- | --- | --- | --- | --- | --- |", *price_rows,
               "", "## 5. 에이전트 판정 (VLM이 뽑은 정보, 가격은 정가 기준)", "",
-              "판정은 괄호 앞 단어만 비교합니다. 정보 빠짐 상품에서 VLM이 의도된 빈칸을 채워 다른 판정이 나오면",
-              "오류가 아니라 '예상된 차이'입니다. 수용 기준 2번(모르면 묻기)은 이 표가 아니라 grade.py(잠근 테스트 데이터)로 채점합니다.", "",
-              "| 상품 | 에이전트 판정 | 정답표 옷장 기준 판정 | 비교 | 질문 |", "| --- | --- | --- | --- | --- |",
+              "- 질문 없이: 대답해 줄 사람이 없을 때. 빈칸이 있으면 '질문 필요'에서 멈춥니다.",
+              "- 가상 사용자와: 에이전트가 **색**을 물으면 정답표의 색으로 대답하고 판정까지 계속 갑니다.",
+              "  색 말고 다른 질문과, 정보 빠짐 그룹의 의도된 빈칸에는 대답하지 않습니다.",
+              "- 판정은 괄호 앞 단어만 비교합니다. '비교'는 가상 사용자와 판정 기준입니다.",
+              "- 수용 기준 2번(모르면 묻기)은 이 표가 아니라 grade.py(잠근 테스트 데이터)로 채점합니다.", "",
+              f"**판정 정확도 (가상 사용자와)**: {pct(correct_user, len(done))}  ",
+              f"판정 정확도 (질문 없이, 참고): {pct(correct_alone, len(done))}  ",
+              f"**질문 수 (가상 사용자와)**: 모두 {total_questions}번, 상품당 평균 "
+              f"{total_questions / len(done):.1f}번" if done else "", "",
+              "| 상품 | 정답표 옷장 기준 판정 | 질문 없이 | 가상 사용자와 판정 | 질문 수 | 받은 질문 | 비교 |",
+              "| --- | --- | --- | --- | --- | --- | --- |",
               *verdict_rows]
 
     not_done = [pid for pid in sorted(groups) if pid not in results]

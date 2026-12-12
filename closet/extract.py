@@ -29,7 +29,9 @@ MODEL = "gemini-3.5-flash-lite"
 # 지시문(PROMPT) 버전. 지시문을 바꾸면 이 값도 올립니다 → 캐시 키가 바뀌어 옛 결과를 쓰지 않음
 #   v1: 처음 지시문
 #   v2: 색은 옵션의 '선택 표시'에서만 읽기. 모델 사진 속 옷 색은 금지 (v1에서 추측이 나와서)
-PROMPT_VERSION = "v2"
+#   v3: 색을 두 칸으로 나눔 (v2는 캡처에 선택 표시가 없어 색이 전부 빈칸이 됨)
+#       selected_color = "색상: OO"처럼 글자로 적힌 고른 색만 / photo_colors = 사진 속 색 목록(참고용)
+PROMPT_VERSION = "v3"
 MAX_CALLS_PER_RUN = 6  # 한 번 실행에 최대 호출 횟수 = 최대 상품 수 (한도 확인 전 임시 안전장치)
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -47,7 +49,9 @@ HEIF_FORMATS = {"HEIF", "HEIC", "AVIF"}  # 이 형식은 메모리 안에서 JPE
 PRODUCT_ID = re.compile(r"^(T\d+)", re.IGNORECASE)
 
 # 뽑아낼 칸 이름들. 가격은 정가와 가장 낮은 가격(할인·쿠폰 적용)을 따로 받습니다.
-FIELDS = ("name", "list_price", "lowest_price", "subtype", "color", "material", "details")
+FIELDS = ("name", "list_price", "lowest_price", "subtype", "selected_color", "photo_colors",
+          "material", "details")
+LIST_FIELDS = ("photo_colors",)  # 여러 개가 올 수 있는 칸 (목록)
 PRICE_FIELDS = ("list_price", "lowest_price")
 
 PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품 페이지를 여러 장 캡처한 것입니다.
@@ -59,7 +63,8 @@ PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품
   "list_price": 정가 (할인 전 가격). 숫자만, 예: 59000. 할인이 없으면 판매가,
   "lowest_price": 화면에 보이는 가장 낮은 가격 (할인가·쿠폰가 등). 숫자만,
   "subtype": 옷의 세부 종류. 예: 스커트, 긴팔 티셔츠, 후드집업, 트레이닝 팬츠, 코트(아우터),
-  "color": 옵션 목록에서 '선택 표시된' 색 하나. 예: 블랙, 차콜, 연청,
+  "selected_color": 사용자가 고른 색. "색상: 블랙", "옵션: 차콜"처럼 '글자로' 적혀 있을 때만,
+  "photo_colors": 상품 사진들에 보이는 '이 상품'의 색 목록. 예: ["블랙"], ["블랙", "브라운"],
   "material": 소재와 혼용률. 예: "폴리 90 레이온 10",
   "details": 핏·넥라인·기장·무늬 같은 디자인 특징을 쉼표로. 예: "루즈핏, 브이넥, 미디 기장"
 }
@@ -67,10 +72,10 @@ PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품
 규칙:
 - 화면에 없는 정보는 절대 추측하지 말고 null 로 두세요.
   특히 소재(material)는 '소재/혼용률' 표기가 어느 이미지에도 없으면 반드시 null 입니다.
-- 색(color)은 옵션 목록에서 '선택 표시'가 된 색에서만 읽으세요.
-  선택 표시란: 체크 표시, 테두리나 강조 표시, "선택:" 같은 글자로 고른 색이 적힌 것.
-  모델 사진이나 상품 사진 속 옷의 색은 절대 color 에 쓰지 마세요.
-  선택 표시가 없으면 color 는 반드시 null 입니다.
+- selected_color 는 "색상: OO", "옵션: OO", "선택: OO"처럼 고른 색이 '글자로' 적혀 있을 때만 쓰세요.
+  사진 속 옷의 색은 절대 selected_color 에 쓰지 마세요. 글자가 없으면 selected_color 는 null 입니다.
+- photo_colors 에는 상품 사진(모델 사진 포함)에 보이는 '이 상품'의 색을 모두 적으세요.
+  함께 입은 다른 옷(코디 아이템)의 색은 넣지 마세요. 사진이 없거나 색을 알 수 없으면 [] 입니다.
 - JSON 하나만 답하세요. 다른 설명은 쓰지 마세요."""
 
 
@@ -166,7 +171,7 @@ def group_captures(capture_dir: Path = CAPTURE_DIR):
 
 
 def cache_key(product_id: str, captures: list[Capture]) -> str:
-    """캐시 키 = 상품 번호 + 지시문 버전 + 이미지 내용 해시. 예: "T06:v2:a459d1e1..."
+    """캐시 키 = 상품 번호 + 지시문 버전 + 이미지 내용 해시. 예: "T06:v3:a459d1e1..."
 
     캡처를 바꾸거나 한 장 더 넣거나, 지시문 버전을 올리면 키가 바뀌어서 다시 뽑게 됩니다.
     (v1 때의 키에는 버전이 없습니다. 예: "T06:a459d1e1..." → 옛 결과는 그대로 남아 비교에 씀)
@@ -247,6 +252,12 @@ def clean_result(text: str) -> dict:
     result = {}
     for name in FIELDS:
         value = raw.get(name)
+        if name in LIST_FIELDS:
+            # 목록 칸: "블랙, 브라운"처럼 글자로 와도 목록으로 바꾸고, 빈 것은 버림
+            if isinstance(value, str):
+                value = value.split(",")
+            result[name] = [str(v).strip() for v in (value or []) if str(v).strip()]
+            continue
         if isinstance(value, str):
             value = value.strip()
             if value in ("", "null", "없음", "모름", "알 수 없음"):
