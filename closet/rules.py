@@ -64,6 +64,20 @@ def color_set(text: Optional[str]) -> set[str]:
     return found
 
 
+def korean_color(name: Optional[str]) -> Optional[str]:
+    """영어 색 이름을 위 번역표(COLOR_GROUPS)의 한글 대표 이름으로 바꿉니다. (질문에 보여 줄 때)
+
+    예: "purple" → "퍼플", "Navy" → "네이비", "Blue" → "청"
+    한글이 이미 있거나(예: "브라운"), 표에 없는 색이면 그대로 돌려줍니다. (추측해서 바꾸지 않음)
+    """
+    if not name or not re.search(r"[a-zA-Z]", name):  # 영어 글자가 없으면 그대로
+        return name
+    found = color_set(name)
+    if len(found) == 1:  # 표에서 딱 한 색으로 찾았을 때만 바꿈
+        return found.pop()
+    return name
+
+
 def same_color_family(a: Optional[str], b: Optional[str]) -> bool:
     """두 색 글자가 같은 색(또는 같은 계열)인지. 한쪽이라도 모르면 False.
 
@@ -172,9 +186,29 @@ AMBIGUOUS_TYPES = [
 MATERIAL_TYPE_HINTS = {"가죽/스웨이드": "스웨이드 재킷"}
 
 
+# 핏 단어 무리: 바지의 핏을 뜻하는 단어들.
+# VLM이 "부츠컷 데님진"에서 세부 종류를 "부츠컷"처럼 핏 단어만 적을 때가 있습니다.
+# 세부 종류가 이 단어들(+ "핏")로만 되어 있으면 '애매한 하의'로 보고 상품명으로 좁힙니다.
+# ("슬림 데님 셔츠"처럼 다른 글자가 섞이면 하의로 보지 않습니다 → 상의를 청바지로 잘못 보내지 않게)
+FIT_ONLY_WORDS = ["부츠컷", "스트레이트", "슬림", "스키니", "플레어", "와이드",
+                  "테이퍼드", "배기", "조거"]
+
+
+def is_fit_only(text: str) -> bool:
+    """글자가 핏 단어(와 '핏', 띄어쓰기·쉼표)로만 되어 있으면 True. 예: "부츠컷", "와이드 핏" """
+    if not any(w in text for w in FIT_ONLY_WORDS):
+        return False
+    rest = text
+    for w in FIT_ONLY_WORDS + ["핏", "fit"]:
+        rest = rest.replace(w, "")
+    return rest.strip(" ,/·") == ""  # strip: 앞뒤의 띄어쓰기·쉼표 등을 지움
+
+
 def ambiguous_category(subtype: Optional[str]) -> Optional[str]:
     """애매한 종류 단어가 있으면 그 대분류를, 없으면 None을 돌려줍니다."""
     text = normalize(subtype or "")
+    if is_fit_only(text):
+        return "하의"
     for category, words in AMBIGUOUS_TYPES:
         if any(w in text for w in words):
             return category
@@ -376,7 +410,9 @@ def color_choice_question(photo_colors: list[str]) -> str:
       하나: "사진 속 색은 블랙인데, 이 색으로 살 거예요?"
       여러 개: "블랙, 브라운 중 어떤 색으로 살 거예요?"
       없음: 원래 질문 "정확한 색이 뭐예요?"
+    VLM이 영어로 준 색("purple")은 한글("퍼플")로 바꿔서 묻습니다.
     """
+    photo_colors = [korean_color(c) for c in photo_colors]
     if len(photo_colors) == 1:
         return f"사진 속 색은 {photo_colors[0]}인데, 이 색으로 살 거예요?"
     if len(photo_colors) > 1:
