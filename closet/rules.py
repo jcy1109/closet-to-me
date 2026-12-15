@@ -479,6 +479,35 @@ def big_details(details: Optional[str]) -> list[str]:
     # ↑ 이중 for 컴프리헨션: 묶음마다, 그 안의 단어마다 돌면서 글자에 있는 것만 모음
 
 
+# ─────────────────────────────────────────────
+# 10. 규칙 E: 그 종류라면 당연한 것은 큰 차이로 세지 않기
+# ─────────────────────────────────────────────
+# E-1. 그 종류에 '원래 있는' 큰 디테일. 상품 쪽·내 옷 쪽 모두에서 세지 않습니다.
+#      누가 봐도 당연한 것만 넣습니다. (예: 무스탕 = 털(퍼/보아)이 달린 옷)
+#      스웨이드 재킷은 넣지 않습니다 → 보아 카라·퍼 카라는 계속 차이로 셈
+INHERENT_DETAILS = {
+    "무스탕": ["퍼", "보아"],
+}
+
+# E-2. 가죽 느낌 옷 묶음. 진짜 가죽과 합성(PU·폴리)의 소재 차이를 세지 않습니다.
+#      (레더 자켓은 소재 힌트로 '스웨이드 재킷' 묶음이 되므로 여기에 포함됨)
+LEATHER_LIKE_GROUPS = {"무스탕", "스웨이드 재킷"}
+# 가죽 느낌 옷에서 '같은 소재'로 보는 주 소재들: 진짜 가죽·스웨이드·PU, 폴리(합성)
+LEATHER_LIKE_MATERIALS = {"가죽/스웨이드", "폴리"}
+
+
+def big_details_for(details: Optional[str], group: Optional[str]) -> list[str]:
+    """규칙 E-1: 그 종류에 원래 있는 큰 디테일을 뺀 큰 디테일 목록"""
+    inherent = INHERENT_DETAILS.get(group, [])
+    return [w for w in big_details(details) if w not in inherent]
+
+
+def leather_like_same(mat_a: Optional[str], mat_b: Optional[str], group: Optional[str]) -> bool:
+    """규칙 E-2: 가죽 느낌 옷이고 두 주 소재가 모두 '가죽 느낌'이면 True (차이로 세지 않음)"""
+    return (group in LEATHER_LIKE_GROUPS
+            and mat_a in LEATHER_LIKE_MATERIALS and mat_b in LEATHER_LIKE_MATERIALS)
+
+
 # 규칙 D: 이 종류 묶음끼리는 비슷한 옷 찾기에서 핏을 비교하지 않습니다.
 # (스커트의 '와이드'는 안에 덧댄 바지의 핏일 수 있어서, 바지 핏 규칙을 쓰지 않음)
 NO_FIT_GROUPS = {"스커트"}

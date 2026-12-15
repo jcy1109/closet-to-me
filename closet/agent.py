@@ -300,10 +300,13 @@ class ClosetAgent:
           (종류는 찾기 단계에서 이미 같은 것만 남겼으므로 여기서는 0)
           0개 → 거의 같은 옷,  1개 → 비슷하지만 다름,  2개 이상 → 다른 옷(후보에서 뺌)
         색은 세지 않습니다. 작은 차이(크롭·패치·지퍼·기장 등)도 세지 않습니다.
+        규칙 E: 그 종류에 원래 있는 큰 디테일(예: 무스탕의 퍼)은 세지 않고(E-1),
+                가죽 느낌 옷에서 진짜 가죽 vs 합성(PU·폴리) 소재 차이도 세지 않습니다(E-2).
         """
+        group, _ = self._resolve(p)  # 후보는 모두 상품과 같은 묶음
         p_mat = rules.main_material(p.material)
         p_pat = rules.pattern_set(p.color, p.details)
-        p_big = rules.big_details(p.details)
+        p_big = rules.big_details_for(p.details, group)
         p_colors = rules.color_set(p.color)
         counts, lines = {}, []  # counts: 번호 → 큰 차이 개수
         color_diff = {}
@@ -313,10 +316,19 @@ class ClosetAgent:
             if p_pat != c_pat:
                 diffs.append(f"무늬({'·'.join(sorted(p_pat)) or '없음'} vs "
                              f"{'·'.join(sorted(c_pat)) or '없음'})")
+            notes = []  # 규칙 E로 세지 않은 것 (결정 기록용)
             c_mat = rules.main_material(c.material)
             if p_mat and c_mat and p_mat != c_mat:
-                diffs.append(f"소재({p_mat} vs {c_mat})")
-            c_big = rules.big_details(c.details)
+                if rules.leather_like_same(p_mat, c_mat, group):
+                    notes.append(f"소재({p_mat} vs {c_mat})는 가죽 느낌 옷이라 세지 않음")
+                else:
+                    diffs.append(f"소재({p_mat} vs {c_mat})")
+            c_big = rules.big_details_for(c.details, group)
+            skipped = [w for w in rules.big_details(c.details) + rules.big_details(p.details)
+                       if w not in c_big + p_big]
+            if skipped:
+                notes.append(f"{'·'.join(dict.fromkeys(skipped))}는 {group}에 원래 있어서 세지 않음")
+                # dict.fromkeys: 순서를 지키면서 중복을 없애는 방법
             # 다른 점은 양쪽에서 셉니다: 상품에만 있는 것 + 내 옷에만 있는 것
             diffs += [f"상품에만 있는 큰 디테일({w})" for w in p_big if w not in c_big]
             diffs += [f"내 옷에만 있는 큰 디테일({w})" for w in c_big if w not in p_big]
@@ -324,6 +336,7 @@ class ClosetAgent:
             color_diff[c.id] = not (p_colors & rules.color_set(c.color))
             verdict = {0: "거의 같음", 1: "비슷하지만 다름"}.get(len(diffs), "다른 옷 → 뺌")
             color_note = f", 색은 다름({c.color}) 세지 않음" if color_diff[c.id] else ""
+            color_note += "".join(f", {n}" for n in notes)
             lines.append(f"{c.id}번: 큰 차이 {len(diffs)}개"
                          + (f" [{', '.join(diffs)}]" if diffs else "") + f" → {verdict}{color_note}")
 
