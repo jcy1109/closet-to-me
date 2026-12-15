@@ -34,6 +34,7 @@ DATA = Path(__file__).parent / "data"
 CACHE_FILE = DATA / "vision_cache.json"     # 태그 뽑기 결과 캐시 (커밋 금지)
 LOG_FILE = DATA / "decisions_log.json"      # 실제 판정 기록 (커밋 금지)
 TEST_BUDGET = DATA / "test_budget.json"
+MY_BUDGET = DATA / "my_budget.json"         # 내 옷장 예산 (커밋 금지)
 CLOSETS = {"테스트 옷장 (고정)": DATA / "test_closet.json", "내 옷장": DATA / "my_closet.json"}
 TEST_CLOSET = "테스트 옷장 (고정)"
 
@@ -192,16 +193,26 @@ def sidebar(s):
 
     test_budget = load_json(TEST_BUDGET, {"monthly_budget": 0, "spent": 0})
     fixed = closet_name == TEST_CLOSET  # 테스트 옷장은 채점과 같은 예산으로 고정
+    # 내 옷장 예산은 파일에서 불러옵니다. 파일이 없으면 테스트 예산 값으로 시작.
+    # 처음 연 순간의 값을 기억해 두고 칸의 시작값으로 씁니다. (저장할 때마다 시작값이 바뀌지 않게)
+    s.setdefault("my_budget_start", load_json(MY_BUDGET, test_budget))
+    start = test_budget if fixed else s.my_budget_start
     monthly = st.sidebar.number_input("한 달 예산 (원)", min_value=0, step=10000,
-                                      value=test_budget["monthly_budget"], disabled=fixed,
+                                      value=int(start["monthly_budget"]), disabled=fixed,
                                       key="monthly_fixed" if fixed else "monthly")
     spent = st.sidebar.number_input("이번 달 쓴 돈 (원)", min_value=0, step=10000,
-                                    value=test_budget["spent"], disabled=fixed,
+                                    value=int(start["spent"]), disabled=fixed,
                                     key="spent_fixed" if fixed else "spent")
     remaining = int(monthly - spent)
     st.sidebar.metric("남은 예산", won(remaining))
     if fixed:
         st.sidebar.caption("테스트 옷장은 data/test_budget.json 예산으로 고정이에요.")
+    else:
+        mine = {"monthly_budget": int(monthly), "spent": int(spent)}
+        if load_json(MY_BUDGET, None) != mine:
+            # 파일과 다르면(값을 바꿨거나 파일이 아직 없으면) 저장 → 다음에 열 때 이 값으로 시작
+            save_json(MY_BUDGET, mine)
+        st.sidebar.caption(f"내 예산은 data/{MY_BUDGET.name}에 저장돼요.")
     return closet, {"monthly_budget": int(monthly), "spent": int(spent), "remaining": remaining}, closet_name
 
 

@@ -16,6 +16,7 @@
 - 상품 캡처 이미지 (`input/`)
 - 실제 구매 기록과 내 실제 옷장 데이터 (`data/my_closet.json`)
 - 실제 판정 기록 (`data/decisions_log.json`)
+- 내 옷장 예산 (`data/my_budget.json`)
 - 비밀 키 등 환경 변수 (`.env`)
 
 커밋 전에 `git status`로 위 파일이 섞여 있지 않은지 꼭 확인합니다.
@@ -54,7 +55,7 @@
   - 화면 업로드 캐시 키 = 지시문 버전 + 이미지 내용 해시 (예: `v3:a459…`, `data/vision_cache.json`)
   - 질문은 "받은 답을 들고 에이전트를 처음부터 다시 돌리기"로 이어 감. 정가 > 남은 예산 ≥ 최저가면 앱이 먼저 쿠폰가 질문
   - 색 질문은 보여 주기용 이름(`rules.display_color`, Blue→블루)으로 묻고, 칸에는 원래 글자를 넣음 (비교는 `COLOR_GROUPS`)
-  - 옷장: 테스트 옷장(예산 고정) / 내 옷장(`data/my_closet.json`, 테스트 옷장 복사본에서 시작)
+  - 옷장: 테스트 옷장(예산 고정) / 내 옷장(`data/my_closet.json`, 테스트 옷장 복사본에서 시작, 예산은 `data/my_budget.json`에 저장·불러오기)
   - 판정 기록: `data/decisions_log.json` (커밋 금지). 수용 기준 4번(실제 장바구니 10개) 증거는 `closet`이 "내 옷장"인 기록만 셈
 
 ## 실행 환경

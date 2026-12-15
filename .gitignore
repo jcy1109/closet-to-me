@@ -28,3 +28,6 @@ __pycache__/
 
 # 실제 판정 기록 (화면 app.py가 저장, 개인정보라 커밋 금지)
 data/decisions_log.json
+
+# 내 옷장 예산 (화면 app.py가 저장, 개인정보라 커밋 금지)
+data/my_budget.json

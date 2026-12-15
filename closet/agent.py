@@ -376,5 +376,6 @@ class ClosetAgent:
                   "material": "소재", "details": "디테일"}
         missing = [label for f, label in labels.items() if getattr(p, f) in (None, "")]
         price = f"{p.price:,}원" if p.price is not None else "가격 모름"
-        text = f"상품 '{p.name}' ({p.subtype}, {p.color}, {price})"
+        # 빈칸은 "None" 대신 사람이 읽는 말로 보여 줍니다. (`a or b`: a가 비어 있으면 b)
+        text = f"상품 '{p.name}' ({p.subtype or '종류 모름'}, {p.color or '색 모름'}, {price})"
         return text + (f", 빈칸: {', '.join(missing)}" if missing else "")
