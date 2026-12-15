@@ -25,3 +25,6 @@ input/
 # 파이썬이 자동으로 만드는 캐시 파일
 __pycache__/
 *.pyc
+
+# 실제 판정 기록 (화면 app.py가 저장, 개인정보라 커밋 금지)
+data/decisions_log.json

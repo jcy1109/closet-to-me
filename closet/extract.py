@@ -116,19 +116,33 @@ def check_safe_to_send(image_path: Path, capture_dir: Path = CAPTURE_DIR) -> Pat
 
 
 def read_capture(path: Path, capture_dir: Path = CAPTURE_DIR) -> Optional[Capture]:
-    """캡처 한 장을 읽기 전용으로 메모리에 읽습니다. 이미지가 아니면 None.
+    """캡처 폴더 안의 한 장을 읽기 전용으로 메모리에 읽습니다. 이미지가 아니면 None.
 
     형식은 확장자가 아니라 파일 '내용'을 보고 Pillow가 판단합니다.
     """
+    real = check_safe_to_send(path, capture_dir)  # 읽기 '전에' 먼저 검사
+    with real.open("rb") as f:  # "rb" = 읽기 전용(read) + 바이트(binary)
+        raw = f.read()
+    return _to_capture(real.name, raw)
+
+
+def capture_from_bytes(name: str, raw: bytes) -> Optional[Capture]:
+    """화면(app.py)에서 올린 캡처 한 장(메모리 속 바이트) → Capture. 이미지가 아니면 None.
+
+    폴더에서 읽지 않으므로 폴더 검사는 없고, 디스크에 저장하지도 않습니다.
+    어떤 사진을 올릴지는 사용자가 정합니다 → 화면에 "상품 캡처만 올려 주세요" 안내를 둡니다.
+    보낼 때의 안전 규칙(호출 횟수 세기, 재시도 금지)은 ProductExtractor가 그대로 지킵니다.
+    """
+    return _to_capture(name, raw)
+
+
+def _to_capture(name: str, raw: bytes) -> Optional[Capture]:
+    """바이트 → Capture. 형식은 확장자가 아니라 내용을 보고 Pillow가 판단합니다. (HEIC는 JPEG로)"""
     from PIL import Image, UnidentifiedImageError
     import pillow_heif
     pillow_heif.register_heif_opener()  # Pillow가 HEIC도 열 수 있게 등록
 
-    real = check_safe_to_send(path, capture_dir)  # 읽기 '전에' 먼저 검사
-    with real.open("rb") as f:  # "rb" = 읽기 전용(read) + 바이트(binary)
-        raw = f.read()
     sha = hashlib.sha256(raw).hexdigest()
-
     try:
         # BytesIO: 바이트를 '메모리 속 파일'처럼 쓰게 해 줍니다 (디스크에 안 씀)
         image = Image.open(BytesIO(raw))
@@ -137,11 +151,11 @@ def read_capture(path: Path, capture_dir: Path = CAPTURE_DIR) -> Optional[Captur
         return None
 
     if fmt in SEND_AS_IS:
-        return Capture(real.name, raw, SEND_AS_IS[fmt], sha)
+        return Capture(name, raw, SEND_AS_IS[fmt], sha)
     if fmt in HEIF_FORMATS:
         buffer = BytesIO()  # 메모리 속 빈 파일
         image.convert("RGB").save(buffer, format="JPEG", quality=90)
-        return Capture(real.name, buffer.getvalue(), "image/jpeg", sha)
+        return Capture(name, buffer.getvalue(), "image/jpeg", sha)
     return None  # GIF 등 그 밖의 형식은 보내지 않음
 
 
@@ -178,6 +192,15 @@ def cache_key(product_id: str, captures: list[Capture]) -> str:
     """
     joined = "".join(sorted(c.sha256 for c in captures))
     return f"{product_id}:{PROMPT_VERSION}:{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
+
+
+def upload_cache_key(captures: list[Capture]) -> str:
+    """화면에서 올린 캡처의 캐시 키 = 지시문 버전 + 이미지 내용 해시. 예: "v3:a459d1e1..."
+
+    상품 번호(T06)가 없으므로 번호 없이 씁니다. 같은 캡처를 다시 올리면 다시 부르지 않습니다.
+    """
+    joined = "".join(sorted(c.sha256 for c in captures))
+    return f"{PROMPT_VERSION}:{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
 
 
 def read_api_key() -> Optional[str]:

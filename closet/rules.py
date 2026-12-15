@@ -64,18 +64,29 @@ def color_set(text: Optional[str]) -> set[str]:
     return found
 
 
-def korean_color(name: Optional[str]) -> Optional[str]:
-    """영어 색 이름을 위 번역표(COLOR_GROUPS)의 한글 대표 이름으로 바꿉니다. (질문에 보여 줄 때)
+# 보여 주기용 색 이름: 영어 색 이름 → 쇼핑몰에서 흔히 쓰는 한글 이름.
+# 질문·화면에 보여 줄 때만 씁니다. 같은 색인지 비교할 때는 위의 COLOR_GROUPS를 씁니다.
+# (예: "블루"는 비교표에 없지만, 비교는 원래 글자 "Blue"로 하므로 괜찮음)
+COLOR_DISPLAY = {
+    "black": "블랙", "grey": "그레이", "gray": "그레이",
+    "light grey": "라이트그레이", "light gray": "라이트그레이", "charcoal": "차콜",
+    "navy": "네이비", "navy blue": "네이비", "brown": "브라운", "light brown": "라이트브라운",
+    "beige": "베이지", "ivory": "아이보리", "cream": "크림", "white": "화이트",
+    "blue": "블루", "light blue": "라이트블루", "dark blue": "다크블루", "deep blue": "딥블루",
+    "denim": "데님", "olive": "올리브", "khaki": "카키", "pink": "핑크",
+    "purple": "퍼플", "burgundy": "버건디", "wine": "와인",
+}
 
-    예: "purple" → "퍼플", "Navy" → "네이비", "Blue" → "청"
-    한글이 이미 있거나(예: "브라운"), 표에 없는 색이면 그대로 돌려줍니다. (추측해서 바꾸지 않음)
+
+def display_color(name: Optional[str]) -> Optional[str]:
+    """영어 색 이름을 보여 주기용 한글 이름으로 바꿉니다. (질문·화면에서만)
+
+    예: "purple" → "퍼플", "Blue" → "블루", "black" → "블랙"
+    한글이거나 표에 없는 색이면 그대로 돌려줍니다. (추측해서 바꾸지 않음)
     """
-    if not name or not re.search(r"[a-zA-Z]", name):  # 영어 글자가 없으면 그대로
+    if not name:
         return name
-    found = color_set(name)
-    if len(found) == 1:  # 표에서 딱 한 색으로 찾았을 때만 바꿈
-        return found.pop()
-    return name
+    return COLOR_DISPLAY.get(name.strip().lower(), name)  # get(키, 기본값): 없으면 기본값
 
 
 def same_color_family(a: Optional[str], b: Optional[str]) -> bool:
@@ -410,9 +421,9 @@ def color_choice_question(photo_colors: list[str]) -> str:
       하나: "사진 속 색은 블랙인데, 이 색으로 살 거예요?"
       여러 개: "블랙, 브라운 중 어떤 색으로 살 거예요?"
       없음: 원래 질문 "정확한 색이 뭐예요?"
-    VLM이 영어로 준 색("purple")은 한글("퍼플")로 바꿔서 묻습니다.
+    VLM이 영어로 준 색("purple")은 보여 주기용 한글("퍼플")로 바꿔서 묻습니다.
     """
-    photo_colors = [korean_color(c) for c in photo_colors]
+    photo_colors = [display_color(c) for c in photo_colors]
     if len(photo_colors) == 1:
         return f"사진 속 색은 {photo_colors[0]}인데, 이 색으로 살 거예요?"
     if len(photo_colors) > 1:

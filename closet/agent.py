@@ -232,7 +232,7 @@ class ClosetAgent:
                 return f"질문함: \"{question}\" → 아직 답 없음"
             # "이 색으로 살 거예요?"에 '네'라고 하면 → 사진 속 그 색으로 정함
             if fields[0] == "color" and len(p.photo_colors) == 1 and answer.strip().lower() in rules.YES_WORDS:
-                answer = rules.korean_color(p.photo_colors[0])  # 영어 색이면 한글로
+                answer = p.photo_colors[0]  # 원래 글자 그대로 (예: "Blue"). 비교표가 영어도 알아봄
             # 답을 받으면 첫 번째 빈칸에 채웁니다. (한 번에 하나씩 묻는 화면을 가정)
             setattr(p, fields[0], answer)  # setattr: 칸 이름(글자)으로 값을 넣는 함수
             if fields[0] == "subtype":

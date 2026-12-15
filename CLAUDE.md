@@ -15,6 +15,7 @@
 - 옷 사진 (`photos/`)
 - 상품 캡처 이미지 (`input/`)
 - 실제 구매 기록과 내 실제 옷장 데이터 (`data/my_closet.json`)
+- 실제 판정 기록 (`data/decisions_log.json`)
 - 비밀 키 등 환경 변수 (`.env`)
 
 커밋 전에 `git status`로 위 파일이 섞여 있지 않은지 꼭 확인합니다.
@@ -48,6 +49,13 @@
   - `data/test_answers.json`은 읽기만 함. **정보 빠짐 그룹 5개(T01·T07·T20 소재, T08 색, T16 소재)의 빈칸은 전부 '의도된 빈칸'**으로 일치율에서 빼고 따로 표로 보여 줌 (VLM도 빈칸이어도 일치로 세지 않음)
 - `compare_vision.py`: 캐시만으로(Gemini 호출 0번) v1 vs v3 비교표(`results/vision_compare_v1_v3.md`)를 다시 만듦
   - v1 = 캐시의 버전 없는 옛 키, v3 = `v3` 키. 의도된 빈칸을 VLM이 채워 판정이 달라지면 표 안에 "예상된 차이" 표시
+- `app.py`: Streamlit 화면 (`streamlit run app.py`). 캡처 → 태그 확인 → 질문 → 판정 → 기록. 판정 규칙은 바꾸지 않고 에이전트를 불러 씀
+  - Gemini는 "태그 뽑기" 버튼을 눌렀을 때만 호출 (세션당 최대 6번, 재시도 없음). 올린 캡처는 메모리에서만 씀 (`extract.capture_from_bytes`)
+  - 화면 업로드 캐시 키 = 지시문 버전 + 이미지 내용 해시 (예: `v3:a459…`, `data/vision_cache.json`)
+  - 질문은 "받은 답을 들고 에이전트를 처음부터 다시 돌리기"로 이어 감. 정가 > 남은 예산 ≥ 최저가면 앱이 먼저 쿠폰가 질문
+  - 색 질문은 보여 주기용 이름(`rules.display_color`, Blue→블루)으로 묻고, 칸에는 원래 글자를 넣음 (비교는 `COLOR_GROUPS`)
+  - 옷장: 테스트 옷장(예산 고정) / 내 옷장(`data/my_closet.json`, 테스트 옷장 복사본에서 시작)
+  - 판정 기록: `data/decisions_log.json` (커밋 금지). 수용 기준 4번(실제 장바구니 10개) 증거는 `closet`이 "내 옷장"인 기록만 셈
 
 ## 실행 환경
 
