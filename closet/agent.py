@@ -161,8 +161,10 @@ class ClosetAgent:
         # 3-가) 비슷한 옷이 있음 → 세부 비교 길
         if candidates:
             if "comparison" not in notes:
-                # 세부 비교에 필요한 정보: 색, 소재, 디테일
-                missing = [f for f in ("color", "material", "details") if not getattr(p, f)]
+                # 세부 비교에 필요한 정보: 소재(주 소재), 디테일(무늬·큰 디테일)
+                # 색은 묻지 않습니다. 규칙 B로 세부 비교에서는 색을 세지 않기 때문입니다.
+                # (색은 코디 조합을 셀 때만 필요 → 아래 3-나)에서 물음)
+                missing = [f for f in ("material", "details") if not getattr(p, f)]
                 if missing:
                     names = ", ".join(rules.QUESTIONS[f] for f in missing)
                     return ASK, f"비슷한 옷과 세부 비교를 하려는데 정보가 빠짐 ({names})", missing
@@ -335,7 +337,8 @@ class ClosetAgent:
             counts[c.id] = len(diffs)
             color_diff[c.id] = not (p_colors & rules.color_set(c.color))
             verdict = {0: "거의 같음", 1: "비슷하지만 다름"}.get(len(diffs), "다른 옷 → 뺌")
-            color_note = f", 색은 다름({c.color}) 세지 않음" if color_diff[c.id] else ""
+            # 상품 색을 모르면 "색은 다름"이라고 쓰지 않음 (모르는 것을 다르다고 하지 않게)
+            color_note = f", 색은 다름({c.color}) 세지 않음" if color_diff[c.id] and p.color else ""
             color_note += "".join(f", {n}" for n in notes)
             lines.append(f"{c.id}번: 큰 차이 {len(diffs)}개"
                          + (f" [{', '.join(diffs)}]" if diffs else "") + f" → {verdict}{color_note}")
