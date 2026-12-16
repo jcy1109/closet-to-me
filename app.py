@@ -15,8 +15,9 @@
 - Gemini는 "살까 말까?" 버튼을 눌렀고 캡처가 있을 때만 부릅니다. (자동 호출 없음, 재시도 없음)
 - 올린 캡처는 메모리에서만 쓰고 디스크에 저장하지 않습니다.
 - 판정 기록은 data/decisions_log.json, 내 예산은 data/my_budget.json (둘 다 커밋 금지)
-- 내 옷 누끼 사진은 data/closet_images/번호.png (커밋 금지). [+ 옷 추가]의 [태그 뽑기]를 눌렀을 때만
-  그 사진 한 장을 Gemini로 보냅니다. 원래 옷 사진(KakaoTalk 등, 방 배경)은 읽지도 보내지도 않습니다.
+- 내 옷 사진은 올리면 먼저 내 컴퓨터에서 누끼를 땁니다 (closet/cutout.py, rembg). 원본은 저장하지 않고,
+  누끼 결과만 화면에 보여 주고 data/closet_images/번호.png 에 저장합니다 (커밋 금지).
+  [태그 뽑기]를 눌렀을 때만 '누끼 결과' 한 장을 Gemini로 보냅니다.
 
 Streamlit 기초
 - 버튼을 누르거나 칸을 바꿀 때마다 이 파일 전체가 위에서부터 다시 실행됩니다.
@@ -335,6 +336,7 @@ def state():
     s.setdefault("new_ver", 0)               # 옷 추가 입력칸을 새로 채울 때 올림
     s.setdefault("new_ver_photo", 0)         # 옷 추가 사진 칸을 비울 때 올림
     s.setdefault("closet_notice", None)      # 내 옷장 탭 안내 한 줄
+    s.setdefault("cutouts", {})              # 원본 지문 → (누끼 결과, 점검). 원본 자체는 두지 않음
     return s
 
 
@@ -732,9 +734,40 @@ def item_form(prefix: str, item: dict) -> dict | None:
             "wear_frequency": wear}
 
 
-def read_clothing(s, file) -> None:
-    """[태그 뽑기]: 누끼 사진 한 장 → Gemini로 옷 태그 읽기. 캐시에 있으면 부르지 않음."""
-    capture = capture_from_bytes(file.name, file.getvalue())
+def local_cutout(s, file):
+    """올린 옷 사진 → 내 컴퓨터에서 누끼 따기 (rembg). (누끼 PNG 바이트, 점검 결과) 또는 None.
+
+    원본은 올리기 칸의 메모리에서만 쓰고 저장하지 않습니다. 같은 사진을 다시 따지 않게
+    '원본의 지문(해시) → 누끼 결과'만 화면 기억 칸에 둡니다.
+    """
+    import hashlib
+    from closet import cutout
+    raw = file.getvalue()
+    key = hashlib.sha256(raw).hexdigest()
+    if key not in s.cutouts:
+        if not cutout.is_available():
+            st.error("배경 제거 도구(rembg)가 설치되어 있지 않아요. `pip install -r requirements.txt`")
+            return None
+        with st.spinner("내 컴퓨터에서 배경을 지우고 있어요… (사진은 밖으로 나가지 않아요)"):
+            png, check = cutout.cut_out(raw)
+        if png is None:
+            st.error("이미지가 아니라서 배경을 지울 수 없어요.")
+            return None
+        s.cutouts[key] = (png, check)
+    return s.cutouts[key]
+
+
+def show_cutout(png: bytes, check: dict) -> None:
+    """누끼 결과만 보여 줍니다. (원본은 보여 주지 않음)"""
+    st.image(png, width=160, caption="배경을 지운 사진")
+    if check.get("suspect"):
+        st.warning(f"옷이 흐리게 지워졌을 수 있어요 (반투명 {check['faded']:.0%}). "
+                   "벽과 색이 다른 곳에서 다시 찍으면 좋아져요.")
+
+
+def read_clothing(s, png: bytes) -> None:
+    """[태그 뽑기]: 누끼 결과 한 장 → Gemini로 옷 태그 읽기. 캐시에 있으면 부르지 않음."""
+    capture = capture_from_bytes("누끼.png", png)  # 원본이 아니라 누끼 결과만 보냄
     if capture is None:
         st.error("이미지가 아니라서 읽을 수 없어요.")
         return
@@ -764,11 +797,14 @@ def read_clothing(s, file) -> None:
 def add_item_box(s, closet, path: Path) -> None:
     """[+ 옷 추가]: 누끼 사진 → [태그 뽑기](선택) → 확인·수정 → [옷장에 추가]"""
     with st.expander("➕ 옷 추가"):
-        st.caption("누끼(배경을 지운) 옷 사진만 올려 주세요. 방 배경이 나온 원래 사진은 올리지 마세요. "
-                   "[태그 뽑기]를 누를 때만 이 사진 한 장을 Gemini로 보내요.")
-        photo = st.file_uploader("누끼 사진", key=f"new_photo_{s.new_ver_photo}")
-        if st.button("태그 뽑기", disabled=photo is None, key="new_extract"):
-            read_clothing(s, photo)
+        st.caption("옷 사진을 올리면 내 컴퓨터에서 먼저 배경을 지워요. 원본은 저장하지 않아요. "
+                   "[태그 뽑기]를 누를 때만 배경을 지운 사진 한 장을 Gemini로 보내요.")
+        photo = st.file_uploader("옷 사진", key=f"new_photo_{s.new_ver_photo}")
+        cut = local_cutout(s, photo) if photo is not None else None
+        if cut:
+            show_cutout(*cut)  # *cut: (사진, 점검)을 풀어서 두 칸에 넣기
+        if st.button("태그 뽑기", disabled=cut is None, key="new_extract"):
+            read_clothing(s, cut[0])
         with st.form(f"new_item_{s.new_ver}"):  # form: 칸을 다 채우고 버튼을 누를 때 한 번에 보냄
             values = item_form(f"new{s.new_ver}", s.new_tags)
             added = st.form_submit_button("옷장에 추가", type="primary")
@@ -777,8 +813,8 @@ def add_item_box(s, closet, path: Path) -> None:
                 st.warning("세부 종류는 적어 주세요.")
                 return
             new = ClothingItem(id=next_id(closet), **values)  # **values: dict의 칸을 하나씩 넣기
-            if photo is not None and not save_item_image(new.id, photo.getvalue()):
-                st.warning("사진은 이미지가 아니라서 저장하지 않았어요.")
+            if cut and not save_item_image(new.id, cut[0]):  # 누끼 결과만 저장
+                st.warning("사진을 저장하지 못했어요.")
             save_closet(closet + [new], path)
             s.new_tags, s.new_ver, s.new_ver_photo = {}, s.new_ver + 1, s.new_ver_photo + 1
             s.closet_notice = f"{new.id}번으로 옷장에 넣었어요."
@@ -804,10 +840,13 @@ def item_card(item, closet, path: Path, editable: bool) -> None:
                     st.session_state.closet_notice = f"{item.id}번 태그를 저장했어요."
                     st.rerun()
         with st.popover("사진 바꾸기", width="stretch"):
-            st.caption("누끼(배경을 지운) 사진만 올려 주세요.")
-            photo = st.file_uploader("누끼 사진", key=f"photo_{item.id}")
-            if st.button("이 사진으로 바꾸기", disabled=photo is None, key=f"photo_btn_{item.id}"):
-                if save_item_image(item.id, photo.getvalue()):
+            st.caption("올리면 내 컴퓨터에서 배경을 지우고, 배경을 지운 사진만 저장해요.")
+            photo = st.file_uploader("옷 사진", key=f"photo_{item.id}")
+            cut = local_cutout(st.session_state, photo) if photo is not None else None
+            if cut:
+                show_cutout(*cut)
+            if st.button("이 사진으로 바꾸기", disabled=cut is None, key=f"photo_btn_{item.id}"):
+                if save_item_image(item.id, cut[0]):  # 누끼 결과만 저장
                     st.session_state.closet_notice = f"{item.id}번 사진을 바꿨어요."
                     st.rerun()
                 st.error("이미지가 아니에요.")
