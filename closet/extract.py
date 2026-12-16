@@ -78,6 +78,34 @@ PROMPT = """아래 이미지들은 한국 쇼핑몰에서 '한 상품'의 상품
   함께 입은 다른 옷(코디 아이템)의 색은 넣지 마세요. 사진이 없거나 색을 알 수 없으면 [] 입니다.
 - JSON 하나만 답하세요. 다른 설명은 쓰지 마세요."""
 
+# ─────────────────────────────────────────────
+# 내 옷(누끼 사진) 읽기용 지시문. 상품 캡처 지시문과 따로 둡니다.
+#   - 화면(app.py)의 [+ 옷 추가]에서 사용자가 올린 '누끼(배경을 지운) 사진'만 보냅니다.
+#   - 원래 옷 사진(KakaoTalk 등, 방 배경이 나옴)은 읽지도 보내지도 않습니다.
+#   - 가격 없음. 착용 빈도·계절은 사용자가 고릅니다. 안 보이는 정보는 빈칸(null).
+# 지시문을 바꾸면 이 버전을 올립니다 → 캐시 키가 바뀌어 옛 결과를 쓰지 않음
+# ─────────────────────────────────────────────
+CLOTHING_PROMPT_VERSION = "c1"
+CLOTHING_FIELDS = ("category", "subtype", "color", "material", "details")
+CLOTHING_CATEGORIES = ("상의", "하의", "아우터")
+
+CLOTHING_PROMPT = """아래 이미지는 배경을 지운(누끼) 옷 사진 한 장입니다. 이 옷 한 벌에 대해
+사진에 '분명히 보이는' 정보만 아래 JSON 형식으로 옮겨 주세요.
+
+{
+  "category": "상의", "하의", "아우터" 중 하나,
+  "subtype": 옷의 세부 종류. 예: 긴팔 티셔츠, 니트, 청바지, 스커트, 후드집업, 패딩,
+  "color": 옷의 색. 예: 검정, 아이보리, 연청,
+  "material": 소재와 혼용률. 사진 속 라벨(케어 라벨)에 '글자로' 적혀 있을 때만,
+  "details": 핏·넥라인·기장·무늬·장식 같은 보이는 디자인 특징을 쉼표로. 예: "오버핏, 라운드넥, 크롭"
+}
+
+규칙:
+- 사진에서 보이지 않거나 확실하지 않은 칸은 절대 추측하지 말고 null 로 두세요.
+  특히 소재(material)는 라벨 글자가 보이지 않으면 반드시 null 입니다. 질감만 보고 쓰지 마세요.
+- 가격, 계절, 착용 빈도, 브랜드는 쓰지 마세요.
+- JSON 하나만 답하세요. 다른 설명은 쓰지 마세요."""
+
 
 class RateLimitStop(Exception):
     """한도 오류(429)가 나서 멈춰야 할 때 쓰는 오류. 다시 시도하지 않습니다."""
@@ -203,6 +231,11 @@ def upload_cache_key(captures: list[Capture]) -> str:
     return f"{PROMPT_VERSION}:{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
 
 
+def clothing_cache_key(capture: Capture) -> str:
+    """옷 사진의 캐시 키 = "closet" + 옷 지시문 버전 + 이미지 내용 해시. 예: "closet:c1:a459…" """
+    return f"closet:{CLOTHING_PROMPT_VERSION}:{capture.sha256[:16]}"
+
+
 def read_api_key() -> Optional[str]:
     """환경 변수 또는 .env 파일에서 GEMINI_API_KEY를 읽습니다. 없으면 None."""
     if os.environ.get("GEMINI_API_KEY"):
@@ -243,6 +276,17 @@ class ProductExtractor:
 
     def extract(self, captures: list[Capture]) -> dict:
         """한 상품의 캡처 전부를 '한 번의 호출'로 보내고 상품 정보를 돌려받습니다."""
+        return clean_result(self._call(captures, PROMPT))
+
+    def extract_clothing(self, capture: Capture) -> dict:
+        """내 옷 누끼 사진 한 장 → 옷 정보(종류·색·소재·디테일). 호출 1번.
+
+        상품 읽기와 같은 호출 횟수 세기·재시도 금지 규칙을 그대로 씁니다. (_call)
+        """
+        return clean_clothing_result(self._call([capture], CLOTHING_PROMPT))
+
+    def _call(self, captures: list[Capture], prompt: str) -> str:
+        """Gemini 호출 한 번. 횟수를 세고, 오류가 나면 다시 시도하지 않고 멈춥니다."""
         if self.calls_used >= self.max_calls:
             raise CallLimitReached(f"이번 실행 최대 호출 {self.max_calls}번을 다 썼습니다.")
 
@@ -252,14 +296,14 @@ class ProductExtractor:
         self.calls_used += 1  # 실패해도 한 번 쓴 것으로 셉니다 (한도에는 들어가니까)
         try:
             response = self.client.models.generate_content(
-                model=MODEL, contents=[*images, PROMPT],  # *images: 목록을 풀어서 넣기
+                model=MODEL, contents=[*images, prompt],  # *images: 목록을 풀어서 넣기
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json", temperature=0))
         except errors.APIError as e:
             if e.code == 429 or e.status == "RESOURCE_EXHAUSTED":
                 raise RateLimitStop(f"한도 오류가 나서 멈춥니다: {e.message}") from e
             raise ApiCallFailed(f"API 오류 {e.code} {e.status}: {e.message}") from e
-        return clean_result(response.text)
+        return response.text
 
 
 def clean_result(text: str) -> dict:
@@ -291,4 +335,27 @@ def clean_result(text: str) -> dict:
             # 숫자만 골라 붙이기. 예: "49,000원" → "49000" → 49000
             digits = "".join(ch for ch in str(result[name]) if ch.isdigit())
             result[name] = int(digits) if digits else None
+    return result
+
+
+def clean_clothing_result(text: str) -> dict:
+    """옷 사진 답(JSON 글자)을 정리합니다. 우리 칸만 남기고, 빈 답은 None(빈칸).
+
+    대분류는 상의/하의/아우터 중 하나가 아니면 빈칸으로 둡니다. (추측해서 고치지 않음)
+    """
+    raw = json.loads(text)
+    if isinstance(raw, list):
+        raw = raw[0] if raw else {}
+    result = {}
+    for name in CLOTHING_FIELDS:
+        value = raw.get(name)
+        if isinstance(value, list):  # 디테일이 목록으로 올 때 → 쉼표 글자로
+            value = ", ".join(str(v).strip() for v in value if str(v).strip())
+        if isinstance(value, str):
+            value = value.strip()
+            if value in ("", "null", "없음", "모름", "알 수 없음"):
+                value = None
+        result[name] = value
+    if result["category"] not in CLOTHING_CATEGORIES:
+        result["category"] = None
     return result

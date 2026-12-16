@@ -3,6 +3,8 @@
 실행:
     streamlit run app.py
 
+탭 3개: 살까 말까? / 내 옷장 / 판정 기록
+
 흐름: 캡처 올리기(+ 알고 있으면 가격·소재) → "살까 말까?" 버튼 하나로 태그 뽑기 + 판정
       → 꼭 필요할 때만 대화로 질문 → 결과 카드 → 판정 기록 저장
       결정 기록과 태그 표는 접는 상자에 있습니다. 태그를 고치면 다시 판정합니다.
@@ -13,6 +15,8 @@
 - Gemini는 "살까 말까?" 버튼을 눌렀고 캡처가 있을 때만 부릅니다. (자동 호출 없음, 재시도 없음)
 - 올린 캡처는 메모리에서만 쓰고 디스크에 저장하지 않습니다.
 - 판정 기록은 data/decisions_log.json, 내 예산은 data/my_budget.json (둘 다 커밋 금지)
+- 내 옷 누끼 사진은 data/closet_images/번호.png (커밋 금지). [+ 옷 추가]의 [태그 뽑기]를 눌렀을 때만
+  그 사진 한 장을 Gemini로 보냅니다. 원래 옷 사진(KakaoTalk 등, 방 배경)은 읽지도 보내지도 않습니다.
 
 Streamlit 기초
 - 버튼을 누르거나 칸을 바꿀 때마다 이 파일 전체가 위에서부터 다시 실행됩니다.
@@ -23,16 +27,19 @@ import html
 import json
 import re
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import streamlit as st
 
 from closet import rules
-from closet.agent import ClosetAgent, Product
-from closet.extract import (MAX_CALLS_PER_RUN, MODEL, PROMPT_VERSION, ApiCallFailed, CallLimitReached,
-                            ProductExtractor, RateLimitStop, capture_from_bytes, upload_cache_key)
-from closet.models import load_closet
+from closet.agent import ClosetAgent, Product, Step
+from closet.extract import (CLOTHING_PROMPT_VERSION, MAX_CALLS_PER_RUN, MODEL, PROMPT_VERSION, ApiCallFailed,
+                            CallLimitReached, ProductExtractor, RateLimitStop, capture_from_bytes,
+                            clothing_cache_key, upload_cache_key)
+from closet.models import ClothingItem, load_closet, save_closet
 
 DATA = Path(__file__).parent / "data"
 CACHE_FILE = DATA / "vision_cache.json"     # 태그 뽑기 결과 캐시 (커밋 금지)
@@ -41,6 +48,15 @@ TEST_BUDGET = DATA / "test_budget.json"
 MY_BUDGET = DATA / "my_budget.json"         # 내 옷장 예산 (커밋 금지)
 CLOSETS = {"테스트 옷장 (고정)": DATA / "test_closet.json", "내 옷장": DATA / "my_closet.json"}
 TEST_CLOSET = "테스트 옷장 (고정)"
+MY_CLOSET = "내 옷장"
+CLOSET_IMAGES = DATA / "closet_images"      # 내 옷 누끼 사진: 번호.png (커밋 금지)
+CATEGORIES = ["상의", "하의", "아우터"]
+SEASONS = ["봄", "여름", "가을", "겨울"]
+WEAR_OPTIONS = ["자주", "가끔", "거의 안 입음", "요즘은 안 입음"]
+
+# 판정 기록 탭의 배지: 판정 → (글자, 색 이름)
+BADGES = {"추천": ("✅ 사도 돼요", "ok"), "보류": ("🤔 고민해요", "think"),
+          "비추천": ("🛑 사지 마세요", "stop"), "질문 필요": ("💬 질문 필요", "ask")}
 
 # 태그 표의 줄: (칸 이름, 화면에 보이는 이름)
 TAG_ROWS = [
@@ -89,6 +105,18 @@ div.stButton > button { border-radius: 999px; }
 .card .reason  { font-size: 1.05rem; color: #5b4f60; margin: 0.4rem 0 0.9rem; }
 .card .money   { display: flex; gap: 1.6rem; color: #6b5b73; font-size: 0.95rem; }
 .card .money b { font-size: 1.1rem; color: #4a3f50; }
+.steps { color: #9a8c98; font-size: 0.85rem; margin: 0.6rem 0 -0.3rem; }
+.gauge { background: #efe7ef; border-radius: 999px; height: 12px; overflow: hidden; margin: 0.3rem 0; }
+.gauge-fill { background: #e8a0b4; height: 100%; border-radius: 999px; }
+.gauge-fill.over { background: #d64545; }
+.gauge-text { color: #6b5b73; font-size: 0.9rem; }
+.gauge-text b { font-size: 1.15rem; color: #4a3f50; }
+.badge { display: inline-block; border-radius: 999px; padding: 0.1rem 0.7rem; font-size: 0.85rem;
+         font-weight: 700; color: white; }
+.badge.ok { background: #2e9e5b; } .badge.think { background: #e8892c; }
+.badge.stop { background: #d64545; } .badge.ask { background: #8a8fb5; }
+.emoji { font-size: 2.6rem; text-align: center; line-height: 1.2; }
+.emoji.small { font-size: 1.6rem; }
 </style>
 """
 
@@ -303,6 +331,10 @@ def state():
     s.setdefault("run", None)                # 판정 진행 상황
     s.setdefault("start_requested", False)   # "살까 말까?"를 눌렀는지 (표 쪽에서 판정 시작)
     s.setdefault("my_inputs", (None, None))  # 버튼을 누른 순간의 (내 가격, 내 소재)
+    s.setdefault("new_tags", {})             # [+ 옷 추가]에서 사진으로 읽은 태그
+    s.setdefault("new_ver", 0)               # 옷 추가 입력칸을 새로 채울 때 올림
+    s.setdefault("new_ver_photo", 0)         # 옷 추가 사진 칸을 비울 때 올림
+    s.setdefault("closet_notice", None)      # 내 옷장 탭 안내 한 줄
     return s
 
 
@@ -330,7 +362,14 @@ def sidebar(s):
                                     value=int(start["spent"]), disabled=fixed,
                                     key="spent_fixed" if fixed else "spent")
     remaining = int(monthly - spent)
-    st.sidebar.metric("남은 예산", won(remaining))
+    # 게이지 바: 쓴 돈 / 한 달 예산
+    ratio = min(spent / monthly, 1.0) if monthly else 1.0
+    left_text = f"남은 예산 <b>{won(remaining)}</b>" if remaining >= 0 else f"예산 초과 <b>{won(-remaining)}</b>"
+    st.sidebar.markdown(
+        f"<div class='gauge'><div class='gauge-fill{' over' if remaining < 0 else ''}' "
+        f"style='width:{ratio * 100:.0f}%'></div></div>"
+        f"<div class='gauge-text'>{won(int(spent))} / {won(int(monthly))} 썼어요<br>{left_text}</div>",
+        unsafe_allow_html=True)
     if fixed:
         st.sidebar.caption("테스트 옷장은 data/test_budget.json 예산으로 고정이에요.")
     else:
@@ -489,7 +528,7 @@ def chat(s, closet, budget: dict):
     return None
 
 
-def result_card(result, closet, price, budget: dict) -> list[str]:
+def result_card(result, closet, price, budget: dict, show_photos: bool = False) -> list[str]:
     """결과 카드: 판정을 크게, 이유 한 문장, 가격과 사면 남는 예산. 근거 옷 번호(최대 3벌)를 돌려줌."""
     title, tone = CARDS.get(result.verdict, CARDS["질문 필요"])
     remaining = budget["remaining"]
@@ -510,7 +549,10 @@ def result_card(result, closet, price, budget: dict) -> list[str]:
         for i in top:
             if i in by_id:
                 c = by_id[i]
-                st.markdown(f"- {describe_item(c)} · {c.material or '소재 모름'} · {c.details or ''}")
+                photo, text = st.columns([1, 9], vertical_alignment="center")
+                with photo:
+                    thumb(c, show_photos, 48, small=True)
+                text.markdown(f"{describe_item(c)} · {c.material or '소재 모름'} · {c.details or ''}")
         if len(result.evidence_items) > 3:
             st.caption(f"그 밖에 비슷한 옷 {len(result.evidence_items) - 3}벌")
     return top
@@ -563,7 +605,7 @@ def tags_box(s) -> None:
         st.rerun()
 
 
-def save_record(s, result, price, top, budget: dict, closet_name: str) -> None:
+def save_record(s, result, price, top, budget: dict, closet_name: str, closet) -> None:
     run = s.run
     if run["saved"]:
         return
@@ -578,6 +620,7 @@ def save_record(s, result, price, top, budget: dict, closet_name: str) -> None:
         "questions": run["qa"],
         "verdict": result.verdict,
         "label": result.label,
+        "reason": reason_sentence(result, closet, price, budget["remaining"]),
         "evidence_items": top,
         "all_evidence_items": result.evidence_items,
         "log": [{"observation": x.observation, "action": x.action, "reason": x.reason} for x in result.log],
@@ -585,21 +628,275 @@ def save_record(s, result, price, top, budget: dict, closet_name: str) -> None:
     run["saved"] = True
 
 
-def main() -> None:
-    st.set_page_config(page_title="클로젯투미", page_icon="👗")
-    st.markdown(CSS, unsafe_allow_html=True)
-    st.title("클로젯투미")
-    s = state()
-    closet, budget, closet_name = sidebar(s)
-    first_screen(s)
+# ─────────────────────────────────────────────
+# 3. 단계 한 줄, 옷 사진·이모지
+# ─────────────────────────────────────────────
+def steps_line(result, n_questions: int) -> str:
+    """결정 기록 → 짧은 한 줄. 예: "예산 ✓ → 비슷한 옷 1벌 → 세부 비교 → 판정"
 
+    각 행동의 결과는 '다음 단계의 관찰'에 적혀 있으므로 하나씩 밀어서 짝지어 읽습니다.
+    질문이 있었으면 처음 질문한 자리에 "질문 N번"을 넣습니다. (쿠폰 질문은 맨 앞)
+    """
+    parts, asked_at = [], None
+    after = [step.observation for step in result.log[1:]] + [""]
+    for step, seen in zip(result.log, after):
+        if step.action == "예산 확인":
+            parts.append("예산 ✓" if "예산 안" in seen else "예산 초과")
+        elif step.action == "옷장에서 비슷한 옷 찾기":
+            count = len(re.findall(r"\d+번\(", seen)) if "후보" in seen else 0
+            parts.append(f"비슷한 옷 {count}벌")
+        elif step.action == "세부 비교":
+            parts.append("세부 비교")
+        elif step.action == "나에게 질문" and asked_at is None:
+            asked_at = len(parts)
+        elif step.action == "내 옷과 코디 조합 세기":
+            found = re.search(r"(\d+)가지 조합", seen)
+            parts.append(f"코디 {found.group(1)}가지" if found else "코디 조합")
+        elif step.action == "판정 내리기":
+            parts.append("판정")
+    if n_questions:
+        parts.insert(asked_at if asked_at is not None else 0, f"질문 {n_questions}번")
+    return " → ".join(parts)
+
+
+def item_emoji(category, subtype) -> str:
+    """사진이 없을 때 보여 줄 종류별 이모지"""
+    text = subtype or ""
+    if any(w in text for w in ("스커트", "원피스")):
+        return "👗"
+    if category == "아우터" or any(w in text for w in ("재킷", "자켓", "코트", "패딩", "점퍼", "무스탕", "집업")):
+        return "🧥"
+    if category == "하의" or any(w in text for w in ("바지", "팬츠", "청바지")):
+        return "👖"
+    if any(w in text for w in ("니트", "가디건", "스웨터")):
+        return "🧶"
+    return "👕"
+
+
+def image_path(item_id: str) -> Path:
+    return CLOSET_IMAGES / f"{item_id}.png"
+
+
+def thumb(item, show_photo: bool, width: int, small: bool = False) -> None:
+    """누끼 사진이 있으면 사진, 없으면 이모지. (사진은 내 옷장에서만 보여 줌)"""
+    path = image_path(item.id)
+    if show_photo and path.exists():
+        st.image(str(path), width=width)
+    else:
+        size = " small" if small else ""
+        st.markdown(f"<div class='emoji{size}'>{item_emoji(item.category, item.subtype)}</div>",
+                    unsafe_allow_html=True)
+
+
+def save_item_image(item_id: str, raw: bytes) -> bool:
+    """올린 누끼 사진을 data/closet_images/번호.png 로 저장. (투명 배경 유지) 이미지가 아니면 False"""
+    from PIL import Image, UnidentifiedImageError
+    import pillow_heif
+    pillow_heif.register_heif_opener()  # HEIC도 열 수 있게
+    try:
+        image = Image.open(BytesIO(raw))
+        image.load()
+    except (UnidentifiedImageError, OSError):
+        return False
+    CLOSET_IMAGES.mkdir(parents=True, exist_ok=True)  # 폴더가 없으면 만들기
+    image.convert("RGBA").save(image_path(item_id), format="PNG")
+    return True
+
+
+def next_id(closet) -> str:
+    """새 옷 번호: 지금 가장 큰 번호 + 1. 예: "29" 다음은 "30" """
+    numbers = [int(c.id) for c in closet if str(c.id).isdigit()]
+    return f"{(max(numbers) + 1) if numbers else 0:02d}"  # :02d → 두 자리 (예: 05)
+
+
+# ─────────────────────────────────────────────
+# 4. 내 옷장 탭
+# ─────────────────────────────────────────────
+def item_form(prefix: str, item: dict) -> dict | None:
+    """옷 태그 입력칸 묶음 (st.form 안에서 부름). 값 dict를 돌려줍니다."""
+    category = st.selectbox("대분류", CATEGORIES, key=f"{prefix}_cat",
+                            index=CATEGORIES.index(item["category"]) if item.get("category") in CATEGORIES else None,
+                            placeholder="골라 주세요")
+    subtype = st.text_input("세부 종류", value=item.get("subtype") or "", key=f"{prefix}_sub")
+    color = st.text_input("색", value=item.get("color") or "", key=f"{prefix}_color")
+    seasons = st.multiselect("계절", SEASONS, default=[x for x in item.get("seasons") or [] if x in SEASONS],
+                             key=f"{prefix}_seasons", placeholder="골라 주세요")
+    material = st.text_input("소재", value=item.get("material") or "", key=f"{prefix}_mat")
+    details = st.text_input("디테일", value=item.get("details") or "", key=f"{prefix}_det")
+    wear_now = item.get("wear_frequency")
+    options = WEAR_OPTIONS + ([wear_now] if wear_now and wear_now not in WEAR_OPTIONS else [])
+    wear = st.selectbox("착용 빈도 (직접 골라 주세요)", options, key=f"{prefix}_wear",
+                        index=options.index(wear_now) if wear_now in options else None, placeholder="골라 주세요")
+    return {"category": category, "subtype": subtype.strip() or None, "color": color.strip() or None,
+            "seasons": seasons, "material": material.strip() or None, "details": details.strip() or None,
+            "wear_frequency": wear}
+
+
+def read_clothing(s, file) -> None:
+    """[태그 뽑기]: 누끼 사진 한 장 → Gemini로 옷 태그 읽기. 캐시에 있으면 부르지 않음."""
+    capture = capture_from_bytes(file.name, file.getvalue())
+    if capture is None:
+        st.error("이미지가 아니라서 읽을 수 없어요.")
+        return
+    cache = load_json(CACHE_FILE, {})
+    key = clothing_cache_key(capture)
+    if key in cache:
+        result = cache[key]["result"]
+    else:
+        try:
+            if s.extractor is None:
+                s.extractor = ProductExtractor()  # 상품 읽기와 같은 호출 횟수를 함께 셈
+            with st.spinner("옷 사진을 읽고 있어요…"):
+                result = s.extractor.extract_clothing(capture)
+        except (RateLimitStop, ApiCallFailed, CallLimitReached) as e:
+            st.error(f"읽다가 멈췄어요. 다시 시도하지 않아요. 직접 적어 주세요.\n\n{e}")
+            return
+        except (RuntimeError, ImportError) as e:
+            st.error(f"사진을 읽을 수 없어요. 직접 적어 주세요.\n\n{e}")
+            return
+        cache[key] = {"product_id": None, "source": "옷 사진", "model": MODEL,
+                      "prompt_version": CLOTHING_PROMPT_VERSION, "result": result}
+        save_json(CACHE_FILE, cache)
+    s.new_tags, s.new_ver = result, s.new_ver + 1  # 입력칸을 읽은 값으로 새로 채움
+    s.closet_notice = "사진에서 읽었어요. 틀린 칸을 고치고, 계절·착용 빈도를 골라 주세요."
+
+
+def add_item_box(s, closet, path: Path) -> None:
+    """[+ 옷 추가]: 누끼 사진 → [태그 뽑기](선택) → 확인·수정 → [옷장에 추가]"""
+    with st.expander("➕ 옷 추가"):
+        st.caption("누끼(배경을 지운) 옷 사진만 올려 주세요. 방 배경이 나온 원래 사진은 올리지 마세요. "
+                   "[태그 뽑기]를 누를 때만 이 사진 한 장을 Gemini로 보내요.")
+        photo = st.file_uploader("누끼 사진", key=f"new_photo_{s.new_ver_photo}")
+        if st.button("태그 뽑기", disabled=photo is None, key="new_extract"):
+            read_clothing(s, photo)
+        with st.form(f"new_item_{s.new_ver}"):  # form: 칸을 다 채우고 버튼을 누를 때 한 번에 보냄
+            values = item_form(f"new{s.new_ver}", s.new_tags)
+            added = st.form_submit_button("옷장에 추가", type="primary")
+        if added:
+            if not values["subtype"]:
+                st.warning("세부 종류는 적어 주세요.")
+                return
+            new = ClothingItem(id=next_id(closet), **values)  # **values: dict의 칸을 하나씩 넣기
+            if photo is not None and not save_item_image(new.id, photo.getvalue()):
+                st.warning("사진은 이미지가 아니라서 저장하지 않았어요.")
+            save_closet(closet + [new], path)
+            s.new_tags, s.new_ver, s.new_ver_photo = {}, s.new_ver + 1, s.new_ver_photo + 1
+            s.closet_notice = f"{new.id}번으로 옷장에 넣었어요."
+            st.rerun()
+
+
+def item_card(item, closet, path: Path, editable: bool) -> None:
+    """옷 카드: 사진(또는 이모지), 번호, 종류, 색, 소재, 착용 빈도. 내 옷장이면 고치기·사진 바꾸기."""
+    with st.container(border=True):
+        thumb(item, editable, 110)
+        st.markdown(f"**{item.id}번** {item.subtype or '종류 모름'}")
+        st.caption(f"{item.color or '색 모름'} · {item.material or '소재 모름'}  \n"
+                   f"{wear_phrase(item.wear_frequency) or '착용 빈도 모름'}")
+        if not editable:
+            return
+        with st.popover("태그 고치기", width="stretch"):  # popover: 눌렀을 때 뜨는 작은 창
+            with st.form(f"edit_{item.id}"):
+                values = item_form(f"edit_{item.id}", vars(item))  # vars: 객체의 칸들을 dict로
+                if st.form_submit_button("저장"):
+                    for name, value in values.items():
+                        setattr(item, name, value)
+                    save_closet(closet, path)
+                    st.session_state.closet_notice = f"{item.id}번 태그를 저장했어요."
+                    st.rerun()
+        with st.popover("사진 바꾸기", width="stretch"):
+            st.caption("누끼(배경을 지운) 사진만 올려 주세요.")
+            photo = st.file_uploader("누끼 사진", key=f"photo_{item.id}")
+            if st.button("이 사진으로 바꾸기", disabled=photo is None, key=f"photo_btn_{item.id}"):
+                if save_item_image(item.id, photo.getvalue()):
+                    st.session_state.closet_notice = f"{item.id}번 사진을 바꿨어요."
+                    st.rerun()
+                st.error("이미지가 아니에요.")
+
+
+def closet_tab(s, closet, closet_name: str) -> None:
+    """내 옷장 탭: 칩 필터 + 옷 카드 그리드 (+ 내 옷장이면 고치기·추가)"""
+    editable = closet_name == MY_CLOSET
+    path = CLOSETS[closet_name]
+    if s.closet_notice:
+        st.success(s.closet_notice)
+        s.closet_notice = None
+    if not editable:
+        st.caption("테스트 옷장은 읽기 전용이에요. 고치려면 사이드바에서 '내 옷장'을 골라 주세요.")
+    left, right = st.columns(2)
+    # pills: 눌러서 켜고 끄는 칩 버튼. selection_mode="multi"면 여러 개를 고를 수 있음
+    cats = left.pills("대분류", CATEGORIES, selection_mode="multi", key="filter_cat")
+    seasons = right.pills("계절", SEASONS, selection_mode="multi", key="filter_season")
+    items = [c for c in closet
+             if (not cats or c.category in cats) and (not seasons or set(c.seasons) & set(seasons))]
+    st.caption(f"{len(items)}벌 보여요 (전체 {len(closet)}벌)")
+    if editable:
+        add_item_box(s, closet, path)
+    for row in range(0, len(items), 4):  # 4벌씩 한 줄
+        for col, item in zip(st.columns(4), items[row:row + 4]):
+            with col:
+                item_card(item, closet, path, editable)
+
+
+# ─────────────────────────────────────────────
+# 5. 판정 기록 탭
+# ─────────────────────────────────────────────
+def record_reason(record: dict, closets: dict) -> str:
+    """기록의 이유 한 문장. 새 기록은 저장된 문장을, 예전 기록은 결정 기록으로 다시 만듭니다."""
+    if record.get("reason"):
+        return record["reason"]
+    try:
+        result = SimpleNamespace(  # SimpleNamespace: 칸 이름으로 값을 꺼내 쓰는 간단한 묶음
+            verdict=record["verdict"], label=record["label"], question=None,
+            evidence_items=record.get("all_evidence_items") or record.get("evidence_items") or [],
+            log=[Step(**x) for x in record.get("log", [])])
+        closet = closets.get(record.get("closet"), [])
+        return reason_sentence(result, closet, record.get("price_used"), record["budget"]["remaining"])
+    except (KeyError, TypeError):
+        return record.get("label", "")
+
+
+def log_tab() -> None:
+    """판정 기록 탭: 실사용 진행 바 + 옷장 필터 + 최신순 카드"""
+    records = load_json(LOG_FILE, [])
+    real = sum(1 for r in records if r.get("closet") == MY_CLOSET)  # 내 옷장 기록만 셈
+    st.progress(min(real, 10) / 10, text=f"실사용 {real} / 10")
+    which = st.radio("옷장", ["전체", "테스트 옷장", "내 옷장"], horizontal=True, key="log_filter",
+                     label_visibility="collapsed")
+    if which == "테스트 옷장":
+        records = [r for r in records if r.get("closet") == TEST_CLOSET]
+    elif which == "내 옷장":
+        records = [r for r in records if r.get("closet") == MY_CLOSET]
+    if not records:
+        st.caption("아직 기록이 없어요. '살까 말까?' 탭에서 판정하면 여기에 쌓여요.")
+        return
+    closets = {name: load_closet(path) for name, path in CLOSETS.items()}
+    for r in sorted(records, key=lambda r: r.get("time", ""), reverse=True):  # 최신순
+        text, tone = BADGES.get(r.get("verdict"), BADGES["질문 필요"])
+        when = r.get("time", "")[:16].replace("T", " ")
+        name = (r.get("tags") or {}).get("name") or "(상품명 없음)"
+        with st.container(border=True):
+            st.markdown(f"<span class='badge {tone}'>{text}</span> &nbsp; **{html.escape(name)}**",
+                        unsafe_allow_html=True)
+            st.caption(f"{when} · {'내 옷장' if r.get('closet') == MY_CLOSET else '테스트 옷장'} · "
+                       f"가격 {won(r.get('price_used'))}")
+            st.markdown(html.escape(record_reason(r, closets)))
+            with st.expander("관찰 → 행동 → 이유"):
+                for i, step in enumerate(r.get("log", []), start=1):
+                    st.markdown(f"**{i}. {step['action']}**\n- 관찰: {step['observation']}\n- 이유: {step['reason']}")
+
+
+def buy_tab(s, closet, budget: dict, closet_name: str) -> None:
+    """살까 말까? 탭: 지금까지의 쇼핑 친구 화면"""
+    first_screen(s)
     result = None
     if s.run is not None:
         answer = chat(s, closet, budget)
         if answer:
             result, price = answer
-            top = result_card(result, closet, price, budget)
-            save_record(s, result, price, top, budget, closet_name)
+            line = steps_line(result, len(s.run["qa"]))
+            st.markdown(f"<div class='steps'>{html.escape(line)}</div>", unsafe_allow_html=True)
+            top = result_card(result, closet, price, budget, show_photos=closet_name == MY_CLOSET)
+            save_record(s, result, price, top, budget, closet_name, closet)
             if st.button("다른 옷 물어보기", key="reset"):
                 for k in ("run", "tags", "read_tags", "my_price", "my_material"):
                     s.pop(k, None)  # pop: 기억한 값 지우기 → 처음 화면으로
@@ -608,6 +905,21 @@ def main() -> None:
                 st.rerun()
         how_box(s.run, result)
     tags_box(s)
+
+
+def main() -> None:
+    st.set_page_config(page_title="클로젯투미", page_icon="👗")
+    st.markdown(CSS, unsafe_allow_html=True)
+    st.title("클로젯투미")
+    s = state()
+    closet, budget, closet_name = sidebar(s)
+    buy, wardrobe, history = st.tabs(["살까 말까?", "내 옷장", "판정 기록"])  # tabs: 탭 3개
+    with buy:
+        buy_tab(s, closet, budget, closet_name)
+    with wardrobe:
+        closet_tab(s, closet, closet_name)
+    with history:
+        log_tab()
 
 
 main()

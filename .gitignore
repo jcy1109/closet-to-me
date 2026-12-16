@@ -31,3 +31,6 @@ data/decisions_log.json
 
 # 내 옷장 예산 (화면 app.py가 저장, 개인정보라 커밋 금지)
 data/my_budget.json
+
+# 내 옷 누끼 사진 (화면 app.py가 저장, 개인정보라 커밋 금지)
+data/closet_images/
