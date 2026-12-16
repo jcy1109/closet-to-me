@@ -75,8 +75,11 @@ def cut_out(raw: bytes) -> tuple[Optional[bytes], dict]:
     image = image.convert("RGB")
     image.thumbnail((MAX_SIDE, MAX_SIDE))  # thumbnail: 비율을 지키며 이 크기 안으로 줄임
     cut = remove(image, session=_get_session()).convert("RGBA")
-    check = check_cutout(cut)
+    return to_png(cut), check_cutout(cut)
 
+
+def to_png(cut) -> bytes:
+    """누끼 이미지(RGBA) → 옷 둘레만 남게 자른 PNG 바이트. (rembg 결과·휴대폰 누끼 모두 같은 마무리)"""
     box = cut.getchannel("A").point(lambda a: 255 if a > 16 else 0).getbbox()  # 옷이 있는 네모 범위
     if box:
         left, top, right, bottom = box
@@ -84,7 +87,7 @@ def cut_out(raw: bytes) -> tuple[Optional[bytes], dict]:
                         min(right + PADDING, cut.width), min(bottom + PADDING, cut.height)))
     buffer = BytesIO()  # 메모리 속 파일
     cut.save(buffer, format="PNG")
-    return buffer.getvalue(), check
+    return buffer.getvalue()
 
 
 def is_available() -> bool:

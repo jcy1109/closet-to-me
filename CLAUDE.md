@@ -18,7 +18,7 @@
 - 실제 판정 기록 (`data/decisions_log.json`)
 - 내 옷장 예산 (`data/my_budget.json`)
 - 비밀 키 등 환경 변수 (`.env`)
-- 내 옷 누끼 사진 (`data/closet_images/`)
+- 내 옷 누끼 사진 (`data/closet_images/`, 백업 `data/closet_images_rembg/`)
 - KakaoTalk 원래 옷 사진 (`/mnt/c/Users/진채연/Pictures/클로젯투미`) — 복사·전송·커밋 금지
 
 커밋 전에 `git status`로 위 파일이 섞여 있지 않은지 꼭 확인합니다.
@@ -76,6 +76,9 @@
 - `cutout_closet.py`: 기존 옷 사진 30장 → `data/closet_images/00.png ~ 29.png` (`python cutout_closet.py [번호…]`)
   - 사진 ↔ 번호: **파일 끝 번호 = 옷장 번호** (끝 번호 없음 = 00, `_01` = 01 … `_29` = 29). 00~09 하의, 10~19 아우터, 20~29 상의
   - 26번은 건너뜀 (구겨져서 다시 찍을 예정). 원본 폴더 바로 안의 KakaoTalk 사진만 읽고 하위 폴더는 보지 않음
+- `import_cutouts.py`: 휴대폰으로 직접 딴 누끼(`Pictures\\클로젯투미\\누끼`, 파일 이름 = 옷장 번호) → `data/closet_images/번호.png`
+  - 폴더에 있는 번호만 바꾸고 없는 번호는 rembg 사진 유지. 원본 폴더는 읽기만. PNG·JPG·HEIC (내용으로 판단)
+  - rembg 결과와 같은 마무리(`cutout.to_png`)와 같은 점검(반투명 30%). rembg 사진 백업: `data/closet_images_rembg/` (커밋 금지)
 
 ## 실행 환경
 
