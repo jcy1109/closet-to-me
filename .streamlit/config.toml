@@ -1,0 +1,14 @@
+# Streamlit 화면 색 (app.py의 CSS와 같은 색)
+# 위젯(라디오·칩·입력칸·진행 막대)의 기본 색을 맞추려고 둡니다. 판정과는 상관없습니다.
+[theme]
+base = "light"
+primaryColor = "#CF6F8A"              # 로즈 핑크 (포인트)
+backgroundColor = "#FBF7F1"           # 아이보리 (바탕)
+secondaryBackgroundColor = "#F4ECE3"  # 베이지 (입력칸 바탕)
+textColor = "#3B302C"                 # 다크브라운 (글자)
+baseRadius = "large"
+borderColor = "#EADFD4"
+
+[theme.sidebar]
+backgroundColor = "#F6EFE7"
+secondaryBackgroundColor = "#FFFFFF"

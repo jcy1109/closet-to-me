@@ -1,18 +1,20 @@
-"""클로젯투미 화면 (Streamlit) — "쇼핑 친구" 버전.
+"""클로젯투미 화면 (Streamlit) — "쇼핑 친구" 버전, 쇼핑앱 디자인.
+
+색·폰트는 아래 CSS와 .streamlit/config.toml에 있습니다. (판정 규칙과는 상관없음)
 
 실행:
     streamlit run app.py
 
 탭 3개: 살까 말까? / 내 옷장 / 판정 기록
 
-흐름: 캡처 올리기(+ 알고 있으면 가격·소재) → "살까 말까?" 버튼 하나로 태그 뽑기 + 판정
+흐름: 캡처 올리기(+ 알고 있으면 가격·소재) → "내 옷장과 비교하기" 버튼 하나로 태그 뽑기 + 판정
       → 꼭 필요할 때만 대화로 질문 → 결과 카드 → 판정 기록 저장
       결정 기록과 태그 표는 접는 상자에 있습니다. 태그를 고치면 다시 판정합니다.
 
 지키는 것
 - 판정은 지금의 규칙 기반 에이전트(closet/agent.py)가 합니다. 이 화면은 규칙을 바꾸지 않습니다.
 - 결과 카드의 한 문장도 AI 없이, 결정 기록을 템플릿(빈칸 채우기 문장)에 넣어 만듭니다.
-- Gemini는 "살까 말까?" 버튼을 눌렀고 캡처가 있을 때만 부릅니다. (자동 호출 없음, 재시도 없음)
+- Gemini는 "내 옷장과 비교하기" 버튼을 눌렀고 캡처가 있을 때만 부릅니다. (자동 호출 없음, 재시도 없음)
 - 올린 캡처는 메모리에서만 쓰고 디스크에 저장하지 않습니다.
 - 판정 기록은 data/decisions_log.json, 내 예산은 data/my_budget.json (둘 다 커밋 금지)
 - 내 옷 사진은 올리면 먼저 내 컴퓨터에서 누끼를 땁니다 (closet/cutout.py, rembg). 원본은 저장하지 않고,
@@ -24,6 +26,8 @@ Streamlit 기초
 - 그래서 기억해야 할 값은 st.session_state(화면이 기억하는 칸, dict처럼 씀)에 넣어 둡니다.
 """
 
+import base64
+import hashlib
 import html
 import json
 import re
@@ -85,40 +89,201 @@ CARDS = {
     "질문 필요": ("💬 조금만 더 알려 주세요", "ask"),
 }
 
-# 차분하고 귀여운 색 (CSS: 화면 꾸미기 규칙)
+# 화면 꾸미기(CSS). 아이보리 바탕 + 로즈 핑크 포인트 + 베이지·웜그레이, 글자는 다크브라운.
+# :root 의 --이름 은 'CSS 변수'(색 이름표)입니다. 아래에서 var(--이름)으로 꺼내 씁니다.
+# .st-key-이름 은 st.container(key="이름")로 만든 칸에 Streamlit이 붙여 주는 이름표입니다.
 CSS = """
 <style>
-.stApp { background: #fbf7f3; }
-h1 { color: #6b5b73; letter-spacing: -0.5px; }
-.subtitle { color: #9a8c98; font-size: 1.05rem; margin-top: -0.8rem; margin-bottom: 1.2rem; }
-div.stButton > button[kind="primary"] {
-    background: #e8a0b4; border: none; border-radius: 999px; font-size: 1.25rem;
-    font-weight: 700; padding: 0.7rem 0; color: white; }
-div.stButton > button[kind="primary"]:hover { background: #d98aa1; color: white; }
-div.stButton > button { border-radius: 999px; }
-.card { border-radius: 20px; padding: 1.3rem 1.5rem; margin: 0.8rem 0 1rem;
-        box-shadow: 0 2px 10px rgba(107, 91, 115, 0.08); }
-.card.stop  { background: #fdecef; border: 1px solid #f4c7d0; }
-.card.think { background: #fff6df; border: 1px solid #f3e0a8; }
-.card.ok    { background: #e9f6ee; border: 1px solid #bfe3cc; }
-.card.ask   { background: #eef0fb; border: 1px solid #ccd2f0; }
-.card .verdict { font-size: 1.9rem; font-weight: 800; color: #4a3f50; }
-.card .reason  { font-size: 1.05rem; color: #5b4f60; margin: 0.4rem 0 0.9rem; }
-.card .money   { display: flex; gap: 1.6rem; color: #6b5b73; font-size: 0.95rem; }
-.card .money b { font-size: 1.1rem; color: #4a3f50; }
-.steps { color: #9a8c98; font-size: 0.85rem; margin: 0.6rem 0 -0.3rem; }
-.gauge { background: #efe7ef; border-radius: 999px; height: 12px; overflow: hidden; margin: 0.3rem 0; }
-.gauge-fill { background: #e8a0b4; height: 100%; border-radius: 999px; }
-.gauge-fill.over { background: #d64545; }
-.gauge-text { color: #6b5b73; font-size: 0.9rem; }
-.gauge-text b { font-size: 1.15rem; color: #4a3f50; }
-.badge { display: inline-block; border-radius: 999px; padding: 0.1rem 0.7rem; font-size: 0.85rem;
-         font-weight: 700; color: white; }
-.badge.ok { background: #2e9e5b; } .badge.think { background: #e8892c; }
-.badge.stop { background: #d64545; } .badge.ask { background: #8a8fb5; }
-.emoji { font-size: 2.6rem; text-align: center; line-height: 1.2; }
-.emoji.small { font-size: 1.6rem; }
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Noto+Sans+KR:wght@400;500;700&display=swap');
+:root {
+  --cream: #FBF7F1; --paper: #FFFDFB; --beige: #F3EBE1; --beige-2: #F7F1EA; --line: #EADFD4;
+  --warmgray: #A0948B; --text: #3B302C; --text-2: #6F625B;
+  --rose: #CF6F8A; --rose-dark: #B65873; --rose-soft: #F8E5EA; --rose-wash: #FDF4F6; --rose-line: #EDC3CF;
+  --stop: #B5526A; --stop-bg: #FBECEF; --stop-line: #F0CBD4;
+  --think: #AD7A34; --think-bg: #FBF3E5; --think-line: #EEDDBA;
+  --ok: #4D8766; --ok-bg: #ECF5EF; --ok-line: #CAE2D3;
+  --ask: #6C7298; --ask-bg: #F0F1F8; --ask-line: #D6D9EC;
+  --shadow: 0 4px 18px rgba(91, 66, 56, 0.06);
+}
+.stApp { background: var(--cream); color: var(--text); }
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp button {
+  font-family: 'Noto Sans KR', -apple-system, 'Apple SD Gothic Neo', sans-serif; }
+[data-testid="stDecoration"] { display: none; }
+header[data-testid="stHeader"] { background: transparent; }
+footer { visibility: hidden; }
+.block-container, [data-testid="stMainBlockContainer"] { max-width: 1080px; padding-top: 2.2rem; }
+
+/* 상단 로고 */
+.brand { padding: 0.2rem 0 1.1rem; border-bottom: 1px solid var(--line); margin-bottom: 0.6rem; }
+.brand .logo { font-family: 'Cormorant Garamond', serif; font-size: 2.7rem; font-weight: 600;
+  color: var(--text); letter-spacing: 0.01em; line-height: 1; }
+.brand .ko { color: var(--rose-dark); font-size: 0.8rem; font-weight: 500; letter-spacing: 0.4em;
+  margin-top: 0.45rem; }
+.brand .tagline { color: var(--text-2); font-size: 0.98rem; margin-top: 0.7rem; }
+
+/* 탭 */
+.stTabs [data-baseweb="tab-list"] { gap: 0.4rem; border-bottom: 1px solid var(--line); }
+.stTabs [data-baseweb="tab"] { padding: 0.7rem 1rem; color: var(--text-2); }
+.stTabs [data-baseweb="tab"] p { font-size: 0.98rem; font-weight: 500; }
+.stTabs [aria-selected="true"] p { color: var(--rose-dark); font-weight: 700; }
+.stTabs [data-baseweb="tab-highlight"] { background: var(--rose); height: 2px; }
+.stTabs [data-baseweb="tab-border"] { display: none; }
+
+/* 버튼 */
+div.stButton > button, div.stFormSubmitButton > button, [data-testid="stPopover"] button {
+  border-radius: 12px; border: 1px solid var(--line); background: var(--paper); color: var(--text); }
+div.stButton > button:hover, [data-testid="stPopover"] button:hover {
+  border-color: var(--rose-line); color: var(--rose-dark); }
+div.stButton > button[kind="primary"], div.stFormSubmitButton > button[kind="primary"] {
+  background: var(--rose); border: none; color: #fff; font-weight: 700; font-size: 1.08rem;
+  padding: 0.75rem 0; border-radius: 14px; box-shadow: 0 6px 16px rgba(207, 111, 138, 0.28); }
+div.stButton > button[kind="primary"]:hover, div.stFormSubmitButton > button[kind="primary"]:hover {
+  background: var(--rose-dark); color: #fff; }
+div.stButton > button[kind="primary"] p { font-size: 1.08rem; font-weight: 700; }
+
+/* 접는 상자 */
+[data-testid="stExpander"] details { border: 1px solid var(--line); border-radius: 14px; background: var(--paper); }
+[data-testid="stExpander"] summary p { font-size: 0.92rem; color: var(--text-2); }
+
+/* 사이드바 */
+[data-testid="stSidebar"] { border-right: 1px solid var(--line); }
+.side-title { font-size: 0.78rem; font-weight: 700; color: var(--warmgray); letter-spacing: 0.12em;
+  margin: 0.6rem 0 0.4rem; }
+.budget { background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+  padding: 1rem 1.1rem 1.05rem; box-shadow: var(--shadow); margin-bottom: 0.6rem; }
+.budget .label { font-size: 0.8rem; color: var(--text-2); }
+.budget .amount { font-size: 1.85rem; font-weight: 700; color: var(--text); letter-spacing: -0.02em;
+  margin: 0.1rem 0 0.7rem; }
+.budget .amount small { font-size: 0.95rem; font-weight: 500; margin-left: 0.15rem; }
+.budget.over .amount, .budget.over .label { color: var(--stop); }
+.budget .bar { background: var(--beige); border-radius: 999px; height: 8px; overflow: hidden; }
+.budget .fill { background: var(--rose); height: 100%; border-radius: 999px; }
+.budget.over .fill { background: var(--stop); }
+.budget .rows { display: flex; justify-content: space-between; margin-top: 0.65rem;
+  font-size: 0.8rem; color: var(--text-2); }
+.budget .rows b { display: block; font-size: 0.95rem; color: var(--text); font-weight: 600; }
+.budget .rows div:last-child { text-align: right; }
+.budget .warn { margin-top: 0.7rem; font-size: 0.82rem; color: var(--stop); background: var(--stop-bg);
+  border-radius: 10px; padding: 0.4rem 0.6rem; }
+
+/* 살까 말까? — 상품 캡처 카드 */
+.st-key-capture_card { background: var(--paper); border: 1px solid var(--line); border-radius: 22px;
+  padding: 1.5rem 1.6rem 1.4rem; box-shadow: var(--shadow); margin: 0.6rem 0 0.4rem; }
+.upload-head { display: flex; gap: 0.9rem; align-items: center; }
+.upload-head .icon { width: 48px; height: 48px; border-radius: 14px; background: var(--rose-soft);
+  display: flex; align-items: center; justify-content: center; flex: none; }
+.upload-head .title { font-size: 1.15rem; font-weight: 700; color: var(--text); }
+.upload-head .sub { font-size: 0.85rem; color: var(--text-2); margin-top: 0.15rem; }
+.st-key-capture_card [data-testid="stFileUploaderDropzone"] { background: var(--rose-wash);
+  border: 1.5px dashed var(--rose-line); border-radius: 16px; min-height: 120px; }
+.preview { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.2rem 0 0.4rem; }
+.preview .shot { width: 92px; height: 92px; border-radius: 12px; overflow: hidden; background: var(--beige-2);
+  border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+.preview .shot img { width: 100%; height: 100%; object-fit: cover; }
+.preview .shot span { font-size: 0.7rem; color: var(--text-2); padding: 0.3rem; word-break: break-all; }
+.preview-note { font-size: 0.8rem; color: var(--ok); margin-bottom: 0.3rem; }
+.card-sub { font-size: 0.9rem; font-weight: 600; color: var(--text); margin: 0.9rem 0 -0.2rem;
+  padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.card-sub span { font-weight: 400; color: var(--warmgray); font-size: 0.8rem; margin-left: 0.4rem; }
+
+/* 결과 */
+.steps { color: var(--warmgray); font-size: 0.82rem; margin: 1.2rem 0 -0.2rem; }
+.card { border-radius: 22px; padding: 1.4rem 1.6rem; margin: 0.7rem 0 0.9rem; box-shadow: var(--shadow); }
+.card.stop  { background: var(--stop-bg);  border: 1px solid var(--stop-line); }
+.card.think { background: var(--think-bg); border: 1px solid var(--think-line); }
+.card.ok    { background: var(--ok-bg);    border: 1px solid var(--ok-line); }
+.card.ask   { background: var(--ask-bg);   border: 1px solid var(--ask-line); }
+.card .verdict { font-size: 1.75rem; font-weight: 700; color: var(--text); letter-spacing: -0.02em; }
+.card .reason  { font-size: 1.02rem; color: var(--text-2); margin-top: 0.45rem; line-height: 1.6; }
+.evi { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; margin-bottom: 1rem; }
+@media (max-width: 640px) { .evi { grid-template-columns: 1fr; } }
+.evi .cell { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 1rem 1.15rem; }
+.evi .k { font-size: 0.76rem; font-weight: 700; color: var(--warmgray); letter-spacing: 0.08em; margin-bottom: 0.55rem; }
+.evi .big { font-size: 1.45rem; font-weight: 700; color: var(--text); letter-spacing: -0.02em; }
+.evi .big.over { color: var(--stop); }
+.evi .none { font-size: 1rem; font-weight: 600; color: var(--text-2); }
+.evi .sub { font-size: 0.84rem; color: var(--text-2); margin-top: 0.3rem; line-height: 1.5; }
+.evi .sim { display: flex; gap: 0.7rem; align-items: center; margin: 0.45rem 0; }
+.evi .sim .t { font-size: 0.88rem; color: var(--text); line-height: 1.4; }
+.evi .sim .t small { display: block; color: var(--warmgray); font-size: 0.76rem; }
+.evi .line { font-size: 0.86rem; color: var(--text); padding: 0.3rem 0; border-bottom: 1px dashed var(--line); }
+.evi .line:last-child { border-bottom: none; }
+.evi .line b { color: var(--rose-dark); font-weight: 600; margin-right: 0.3rem; }
+.evi .line.gone { color: var(--warmgray); }
+.evi .row { display: flex; justify-content: space-between; font-size: 0.86rem; color: var(--text-2); padding: 0.15rem 0; }
+.evi .row b { color: var(--text); font-weight: 600; }
+.ph { width: 54px; height: 54px; border-radius: 12px; background: var(--beige-2); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; overflow: hidden; flex: none; }
+.ph img { width: 100%; height: 100%; object-fit: contain; }
+.ph .emo { font-size: 1.6rem; }
+
+/* 내 옷장 */
+.closet-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0.8rem 0 0.4rem; }
+.closet-head .eyebrow { font-size: 0.78rem; color: var(--warmgray); letter-spacing: 0.08em; font-weight: 700; }
+.closet-head .count { font-size: 1.35rem; color: var(--text); margin-top: 0.1rem; }
+.closet-head .count b { color: var(--rose-dark); }
+.closet-head .shown { font-size: 0.85rem; color: var(--text-2); }
+.sec-title { font-size: 1.02rem; font-weight: 700; color: var(--text); margin: 1.4rem 0 0.7rem;
+  padding-bottom: 0.45rem; border-bottom: 1px solid var(--line); }
+.sec-title span { color: var(--warmgray); font-weight: 500; font-size: 0.85rem; margin-left: 0.35rem; }
+[class*="st-key-item_"] { background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+  padding: 0.65rem 0.65rem 0.8rem; box-shadow: var(--shadow); gap: 0.5rem; }
+.item .ph { width: 100%; height: auto; aspect-ratio: 1 / 1; border-radius: 14px; border: none; }
+.item .ph .emo { font-size: 2.6rem; }
+.item .no { font-size: 0.74rem; color: var(--warmgray); margin-top: 0.6rem; }
+.item .name { font-size: 0.95rem; font-weight: 600; color: var(--text); margin: 0.1rem 0 0.45rem; line-height: 1.35; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chip { font-size: 0.72rem; padding: 0.12rem 0.55rem; border-radius: 999px; background: var(--beige); color: var(--text-2); }
+.chip.rose { background: var(--rose-soft); color: var(--rose-dark); }
+[class*="st-key-item_"] [data-testid="stPopover"] button { padding: 0.15rem 0.5rem; min-height: 0; }
+[class*="st-key-item_"] [data-testid="stPopover"] button p { font-size: 0.8rem; }
+
+/* 판정 기록 */
+.realuse { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 0.9rem 1.1rem;
+  margin: 0.8rem 0; }
+.realuse .top { display: flex; justify-content: space-between; font-size: 0.88rem; color: var(--text-2); }
+.realuse .top b { color: var(--text); font-size: 1.05rem; }
+.realuse .bar { background: var(--beige); border-radius: 999px; height: 8px; overflow: hidden; margin-top: 0.55rem; }
+.realuse .fill { background: var(--rose); height: 100%; border-radius: 999px; }
+[class*="st-key-rec_"] { background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+  padding: 1rem 1.1rem 0.8rem; box-shadow: var(--shadow); margin-bottom: 0.3rem; }
+.rec { display: flex; gap: 0.9rem; align-items: flex-start; }
+.rec .emo-box { width: 58px; height: 58px; border-radius: 14px; background: var(--beige-2); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; font-size: 1.7rem; flex: none; }
+.rec .body { flex: 1; min-width: 0; }
+.rec .top { display: flex; justify-content: space-between; gap: 0.6rem; align-items: center; }
+.rec .when { font-size: 0.76rem; color: var(--warmgray); }
+.rec .name { font-size: 0.98rem; font-weight: 600; color: var(--text); margin: 0.15rem 0 0.25rem;
+  overflow-wrap: anywhere; }
+.rec .reason { font-size: 0.88rem; color: var(--text-2); line-height: 1.55; }
+.rec .meta { font-size: 0.76rem; color: var(--warmgray); margin-top: 0.35rem; }
+.badge { display: inline-block; border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.78rem;
+  font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+.badge.ok    { background: var(--ok-bg);    color: var(--ok);    border-color: var(--ok-line); }
+.badge.think { background: var(--think-bg); color: var(--think); border-color: var(--think-line); }
+.badge.stop  { background: var(--stop-bg);  color: var(--stop);  border-color: var(--stop-line); }
+.badge.ask   { background: var(--ask-bg);   color: var(--ask);   border-color: var(--ask-line); }
 </style>
+"""
+
+# 상단 로고
+BRAND = """
+<div class='brand'>
+  <div class='logo'>Closet To Me</div>
+  <div class='ko'>클로젯투미</div>
+  <div class='tagline'>결제하기 전, 내 옷장을 먼저 확인해 보세요.</div>
+</div>
+"""
+
+# 상품 캡처 카드의 머리 (선으로 그린 쇼핑백 아이콘, SVG = 글자로 적는 그림)
+UPLOAD_HEAD = """
+<div class='upload-head'>
+  <div class='icon'><svg width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='#B65873'
+    stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'><path d='M5 8h14l-1 12H6L5 8z'/>
+    <path d='M9 8V6a3 3 0 0 1 6 0v2'/></svg></div>
+  <div><div class='title'>쇼핑몰 상품 캡처를 올려주세요</div>
+  <div class='sub'>장바구니에 담은 상품 화면 · 여러 장 가능 · 캡처는 저장하지 않아요</div></div>
+</div>
 """
 
 
@@ -346,7 +511,7 @@ def state():
     s.setdefault("upload_ver", 0)            # 올리기 칸을 비울 때 올림
     s.setdefault("extractor", None)          # 이번 화면(세션)에서 쓰는 추출기. 호출 횟수를 셉니다
     s.setdefault("run", None)                # 판정 진행 상황
-    s.setdefault("start_requested", False)   # "살까 말까?"를 눌렀는지 (표 쪽에서 판정 시작)
+    s.setdefault("start_requested", False)   # "내 옷장과 비교하기"를 눌렀는지 (표 쪽에서 판정 시작)
     s.setdefault("my_inputs", (None, None))  # 버튼을 누른 순간의 (내 가격, 내 소재)
     s.setdefault("new_tags", {})             # [+ 옷 추가]에서 사진으로 읽은 태그
     s.setdefault("new_ver", 0)               # 옷 추가 입력칸을 새로 채울 때 올림
@@ -356,49 +521,58 @@ def state():
     return s
 
 
+def budget_card(monthly: int, spent: int) -> str:
+    """사이드바 예산 카드(HTML). 남은 예산을 가장 크게, 넘었으면 경고 색."""
+    remaining = monthly - spent
+    over = remaining < 0
+    ratio = min(spent / monthly, 1.0) if monthly else 1.0  # 막대 길이: 쓴 돈 / 한 달 예산
+    label = "예산 초과" if over else "남은 예산"
+    amount = f"{abs(remaining):,}<small>원</small>"
+    warn = (f"<div class='warn'>이번 달 예산을 {won(-remaining)} 넘었어요.</div>" if over else "")
+    return (f"<div class='budget{' over' if over else ''}'>"
+            f"<div class='label'>{label}</div><div class='amount'>{amount}</div>"
+            f"<div class='bar'><div class='fill' style='width:{ratio * 100:.0f}%'></div></div>"
+            f"<div class='rows'><div>쓴 돈<b>{won(spent)}</b></div><div>전체 예산<b>{won(monthly)}</b></div></div>"
+            f"{warn}</div>")
+
+
 def sidebar(s):
     """옷장 선택과 예산. (옷장, 예산 dict, 옷장 이름)을 돌려줍니다."""
-    st.sidebar.header("👗 옷장과 예산")
-    closet_name = st.sidebar.radio("옷장", list(CLOSETS), key="closet_choice")
+    st.sidebar.markdown("<div class='side-title'>옷장</div>", unsafe_allow_html=True)
+    closet_name = st.sidebar.radio("옷장", list(CLOSETS), key="closet_choice", label_visibility="collapsed")
     path = CLOSETS[closet_name]
     if not path.exists():
         st.sidebar.error(f"{path.name} 파일이 없어요. 먼저 만들어 주세요.")
         st.stop()
     closet = load_closet(path)
-    st.sidebar.caption(f"옷 {len(closet)}벌")
+    st.sidebar.caption(f"등록된 옷 {len(closet)}벌")
 
+    st.sidebar.markdown("<div class='side-title'>이번 달 예산</div>", unsafe_allow_html=True)
+    card = st.sidebar.empty()  # empty: 자리만 먼저 잡아 두고, 아래 입력칸 값을 읽은 뒤 카드를 그림
     test_budget = load_json(TEST_BUDGET, {"monthly_budget": 0, "spent": 0})
     fixed = closet_name == TEST_CLOSET  # 테스트 옷장은 채점과 같은 예산으로 고정
     # 내 옷장 예산은 파일에서 불러옵니다. 파일이 없으면 테스트 예산 값으로 시작.
     # 처음 연 순간의 값을 기억해 두고 칸의 시작값으로 씁니다. (저장할 때마다 시작값이 바뀌지 않게)
     s.setdefault("my_budget_start", load_json(MY_BUDGET, test_budget))
-    start = test_budget if fixed else s.my_budget_start
-    monthly = st.sidebar.number_input("한 달 예산 (원)", min_value=0, step=10000,
-                                      value=int(start["monthly_budget"]), disabled=fixed,
-                                      key="monthly_fixed" if fixed else "monthly")
-    spent = st.sidebar.number_input("이번 달 쓴 돈 (원)", min_value=0, step=10000,
-                                    value=int(start["spent"]), disabled=fixed,
-                                    key="spent_fixed" if fixed else "spent")
-    remaining = int(monthly - spent)
-    # 게이지 바: 쓴 돈 / 한 달 예산
-    ratio = min(spent / monthly, 1.0) if monthly else 1.0
-    left_text = f"남은 예산 <b>{won(remaining)}</b>" if remaining >= 0 else f"예산 초과 <b>{won(-remaining)}</b>"
-    st.sidebar.markdown(
-        f"<div class='gauge'><div class='gauge-fill{' over' if remaining < 0 else ''}' "
-        f"style='width:{ratio * 100:.0f}%'></div></div>"
-        f"<div class='gauge-text'>{won(int(spent))} / {won(int(monthly))} 썼어요<br>{left_text}</div>",
-        unsafe_allow_html=True)
     if fixed:
+        monthly, spent = int(test_budget["monthly_budget"]), int(test_budget["spent"])
         st.sidebar.caption("테스트 옷장은 data/test_budget.json 예산으로 고정이에요.")
     else:
-        mine = {"monthly_budget": int(monthly), "spent": int(spent)}
+        start = s.my_budget_start
+        with st.sidebar.expander("예산 고치기"):
+            monthly = int(st.number_input("한 달 예산 (원)", min_value=0, step=10000,
+                                          value=int(start["monthly_budget"]), key="monthly"))
+            spent = int(st.number_input("이번 달 쓴 돈 (원)", min_value=0, step=10000,
+                                        value=int(start["spent"]), key="spent"))
+        mine = {"monthly_budget": monthly, "spent": spent}
         if load_json(MY_BUDGET, None) != mine:
             # 파일과 다르면(값을 바꿨거나 파일이 아직 없으면) 저장 → 다음에 열 때 이 값으로 시작
             save_json(MY_BUDGET, mine)
         st.sidebar.caption(f"내 예산은 data/{MY_BUDGET.name}에 저장돼요.")
+    card.markdown(budget_card(monthly, spent), unsafe_allow_html=True)
     used = s.extractor.calls_used if s.extractor else 0
     st.sidebar.caption(f"캡처 읽기(Gemini): 이번에 {used}/{MAX_CALLS_PER_RUN}번 썼어요.")
-    return closet, {"monthly_budget": int(monthly), "spent": int(spent), "remaining": remaining}, closet_name
+    return closet, {"monthly_budget": monthly, "spent": spent, "remaining": monthly - spent}, closet_name
 
 
 def read_captures(s, files) -> bool:
@@ -448,23 +622,58 @@ def read_captures(s, files) -> bool:
     return True
 
 
+@st.cache_data(show_spinner=False, max_entries=50)  # 같은 캡처는 미리보기를 다시 만들지 않음 (메모리에만 둠)
+def capture_preview(raw: bytes) -> str | None:
+    """올린 캡처 → 작은 미리보기(글자로 바꾼 그림, base64). 이미지가 아니면 None. 디스크에 저장하지 않음."""
+    from PIL import Image, UnidentifiedImageError
+    import pillow_heif
+    pillow_heif.register_heif_opener()  # HEIC도 열 수 있게
+    try:
+        image = Image.open(BytesIO(raw))
+        image.thumbnail((240, 240))  # thumbnail: 비율을 지키며 작게 줄이기
+        out = BytesIO()
+        image.convert("RGB").save(out, format="JPEG", quality=80)
+    except (UnidentifiedImageError, OSError):
+        return None
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def preview_html(files) -> str:
+    """올린 캡처들의 미리보기 줄 (HTML)"""
+    shots = []
+    for f in files:
+        data = capture_preview(f.getvalue())
+        if data:
+            shots.append(f"<div class='shot'><img src='data:image/jpeg;base64,{data}' alt=''></div>")
+        else:
+            shots.append(f"<div class='shot'><span>{html.escape(f.name)}</span></div>")
+    return (f"<div class='preview-note'>캡처 {len(files)}장을 올렸어요</div>"
+            f"<div class='preview'>{''.join(shots)}</div>")
+
+
 def first_screen(s) -> None:
-    """첫 화면: 캡처 올리기 + 알고 있으면 가격·소재 + "살까 말까?" 버튼"""
-    st.markdown("<p class='subtitle'>사고 싶은 옷, 사기 전에 물어봐요</p>", unsafe_allow_html=True)
-    st.markdown("**이렇게 올리면 질문이 줄어요: ① 상품 사진 ② 가격 ③ 소재 설명**")
-    st.caption("상품 캡처만 올려 주세요 (내 옷 사진은 올리지 마세요)")
-    files = st.file_uploader("상품 캡처 (여러 장)", accept_multiple_files=True,
-                             key=f"uploads_{s.upload_ver}", label_visibility="collapsed")
+    """첫 화면: 상품 캡처 카드(올리기 + 미리보기 + 가격·소재) + "내 옷장과 비교하기" 버튼"""
+    # key를 준 칸은 CSS에서 .st-key-capture_card 로 찾아 카드 모양을 입힙니다.
+    # 내 옷 사진을 올리는 곳(내 옷장 탭)과 헷갈리지 않게 이 카드에만 쇼핑백 아이콘과 분홍 점선을 씁니다.
+    with st.container(key="capture_card"):
+        st.markdown(UPLOAD_HEAD, unsafe_allow_html=True)
+        files = st.file_uploader("상품 캡처 (여러 장)", accept_multiple_files=True,
+                                 key=f"uploads_{s.upload_ver}", label_visibility="collapsed")
+        if files:
+            st.markdown(preview_html(files), unsafe_allow_html=True)
 
-    st.caption("알고 있으면 적어 주세요 (안 적어도 캡처에서 읽어요)")
-    left, right = st.columns(2)
-    price_text = left.text_input("가격(원)", placeholder="예: 53,770", key="my_price")
-    material = right.text_input("소재", placeholder="예: 면 100%", key="my_material")
-    my_price = to_price(price_text)
-    if price_text.strip() and my_price is None:
-        st.warning("가격은 숫자로 적어 주세요.")
+        st.markdown("<div class='card-sub'>알고 있으면 적어 주세요"
+                    "<span>안 적어도 캡처에서 읽어요 · 적으면 질문이 줄어요</span></div>",
+                    unsafe_allow_html=True)
+        left, right = st.columns(2)
+        price_text = left.text_input("가격 (원)", placeholder="예: 53,770", key="my_price")
+        material = right.text_input("소재", placeholder="예: 면 100%", key="my_material")
+        my_price = to_price(price_text)
+        if price_text.strip() and my_price is None:
+            st.warning("가격은 숫자로 적어 주세요.")
+        clicked = st.button("내 옷장과 비교하기", type="primary", width="stretch", key="go")
 
-    if st.button("살까 말까?", type="primary", width="stretch", key="go"):
+    if clicked:
         if files and not read_captures(s, files):
             return
         s.my_inputs = (my_price, material.strip() or None)
@@ -491,15 +700,15 @@ def chat(s, closet, budget: dict):
     run = s.run
     tags = run["tags"]
     for qa in run["qa"]:  # 지금까지 나눈 대화
-        st.chat_message("assistant", avatar="🧸").write(qa["question"])
-        st.chat_message("user", avatar="🛍️").write(qa["answer"])
+        st.chat_message("assistant", avatar=":material/checkroom:").write(qa["question"])
+        st.chat_message("user", avatar=":material/shopping_bag:").write(qa["answer"])
 
     # 쿠폰가 질문 (앱이 먼저 묻는 것)
     remaining = budget["remaining"]
     if run["coupon"] is None and coupon_needed(tags["list_price"], tags["lowest_price"], remaining):
         question = (f"정가 {won(tags['list_price'])}은 남은 예산 {won(remaining)}보다 많아요. "
                     f"쿠폰가 {won(tags['lowest_price'])}으로 살 건가요?")
-        with st.chat_message("assistant", avatar="🧸"):
+        with st.chat_message("assistant", avatar=":material/checkroom:"):
             st.write(question)
             left, right = st.columns(2)
             if left.button("네, 쿠폰가로 살게요", key="coupon_yes"):
@@ -521,7 +730,7 @@ def chat(s, closet, budget: dict):
     n = len(run["qa"])  # 질문마다 입력칸 이름을 바꿔서, 예전 답이 남지 않게
     field = fields[0]   # 에이전트는 답을 첫 번째 빈칸에 채웁니다
     photo = tags["photo_colors"]
-    with st.chat_message("assistant", avatar="🧸"):
+    with st.chat_message("assistant", avatar=":material/checkroom:"):
         st.write(question)
         if field == "color" and photo:
             # 버튼에는 보여 주기용 이름, 답은 원래 글자 (같은 색인지 비교는 원래 글자로)
@@ -546,34 +755,114 @@ def chat(s, closet, budget: dict):
     return None
 
 
-def result_card(result, closet, price, budget: dict, show_photos: bool = False) -> list[str]:
-    """결과 카드: 판정을 크게, 이유 한 문장, 가격과 사면 남는 예산. 근거 옷 번호(최대 3벌)를 돌려줌."""
-    title, tone = CARDS.get(result.verdict, CARDS["질문 필요"])
-    remaining = budget["remaining"]
-    sentence = reason_sentence(result, closet, price, remaining)
-    left = remaining - price if price is not None else None
-    left_text = (won(left) if left is None or left >= 0 else f"{won(-left)} 부족")
-    st.markdown(
-        f"<div class='card {tone}'><div class='verdict'>{title}</div>"
-        f"<div class='reason'>{html.escape(sentence)}</div>"  # escape: 글자 속 <, > 를 안전하게
-        f"<div class='money'><span>가격 <b>{won(price)}</b></span>"
-        f"<span>사면 남는 예산 <b>{left_text}</b></span></div></div>",
-        unsafe_allow_html=True)
+# 세부 비교 결과 한 줄 모양: "30번: 큰 차이 1개 [소재(면 vs 나일론)] → 비슷하지만 다름, 색은 …"
+COMPARE_LINE = re.compile(r"(\d+)번: 큰 차이 (\d+)개(?: \[(.*?)\])? → (거의 같음|비슷하지만 다름|다른 옷)")
 
+
+def compare_results(result) -> dict:
+    """결정 기록에서 세부 비교 결과만 꺼냅니다. 번호 → (큰 차이 개수, 차이 글자, 결론). 비교 안 했으면 빈 dict."""
+    found = {}
+    for step in result.log:
+        for line in step.observation.split(" / "):
+            m = COMPARE_LINE.match(line)
+            if m:
+                found[m.group(1)] = (int(m.group(2)), m.group(3) or "", m.group(4))
+    return found
+
+
+def evidence_html(result, closet, price, budget: dict, show_photos: bool) -> str:
+    """결과 카드 아래 근거 칸 4개: 비슷한 옷 / 다른 점 / 코디 조합 수 / 예산.
+
+    모두 결정 기록(result.log)과 예산에 실제로 있는 것만 씁니다. 기록에 없으면 "하지 않았어요"라고 씁니다.
+    """
+    esc = html.escape
+    by_id = {c.id: c for c in closet}
+    compared = compare_results(result)
+    removed = removed_items(result)
+    searched = next((step for step in result.log[1:]  # '찾기' 결과는 다음 단계의 관찰에 적혀 있음
+                     if "후보" in step.observation or "비슷한 옷 없음" in step.observation), None)
+
+    # 1) 비슷한 옷 (사진과 함께, 최대 3벌)
     top = result.evidence_items[:3]
     if top:
-        by_id = {c.id: c for c in closet}
-        st.markdown("**옷장에서 찾은 비슷한 옷**")
+        rows = []
         for i in top:
-            if i in by_id:
-                c = by_id[i]
-                photo, text = st.columns([1, 9], vertical_alignment="center")
-                with photo:
-                    thumb(c, show_photos, 48, small=True)
-                text.markdown(f"{describe_item(c)} · {c.material or '소재 모름'} · {c.details or ''}")
-        if len(result.evidence_items) > 3:
-            st.caption(f"그 밖에 비슷한 옷 {len(result.evidence_items) - 3}벌")
-    return top
+            c = by_id.get(i)
+            if c is None:
+                continue
+            note = compared.get(i, (None, "", ""))[2]
+            rows.append(f"<div class='sim'>{photo_html(c, show_photos)}<div class='t'>{esc(describe_item(c))}"
+                        f"{f'<small>{esc(note)}</small>' if note else ''}</div></div>")
+        more = len(result.evidence_items) - len(top)
+        if more > 0:
+            rows.append(f"<div class='sub'>그 밖에 비슷한 옷 {more}벌</div>")
+        similar = "".join(rows)
+    elif removed:
+        names = ", ".join(describe_item(by_id[i]) for i in removed if i in by_id)
+        similar = f"<div class='none'>비슷한 옷 없음</div><div class='sub'>비교했지만 다른 옷: {esc(names)}</div>"
+    elif searched:
+        similar = f"<div class='none'>비슷한 옷 없음</div><div class='sub'>{esc(searched.observation)}</div>"
+    else:
+        similar = "<div class='none'>찾아보지 않았어요</div><div class='sub'>이번 판정에서는 옷장을 찾기 전에 결론이 났어요.</div>"
+
+    # 2) 다른 점 (큰 차이). 남긴 옷 먼저, 뺀 옷은 흐리게
+    if compared:
+        order = list(result.evidence_items) + [i for i in compared if i not in result.evidence_items]
+        lines = []
+        for i in order[:5]:
+            if i not in compared:
+                continue
+            count, diffs, verdict = compared[i]
+            text = diffs if count else "큰 차이 없음"
+            gone = verdict == "다른 옷"
+            lines.append(f"<div class='line{' gone' if gone else ''}'><b>{i}번</b>{esc(text)}"
+                         f"{' → 다른 옷' if gone else ''}</div>")
+        if len(order) > 5:
+            lines.append(f"<div class='sub'>외 {len(order) - 5}벌</div>")
+        differences = "".join(lines)
+    else:
+        differences = ("<div class='none'>비교하지 않았어요</div>"
+                       "<div class='sub'>같은 종류의 옷이 있을 때만 소재·무늬·디테일을 비교해요.</div>")
+
+    # 3) 코디 조합 수
+    outfit = next((step.observation for step in result.log if re.search(r"\d+가지 조합", step.observation)), None)
+    if outfit:
+        count = re.search(r"(\d+)가지 조합", outfit).group(1)
+        basis = outfit.split(" → ")[0]  # 예: "상의이므로 하의와 짝지음, 계절 가을·봄 기준"
+        outfits = f"<div class='big'>{count}가지</div><div class='sub'>{esc(basis)}</div>"
+    else:
+        outfits = ("<div class='none'>세지 않았어요</div>"
+                   "<div class='sub'>옷장에 비슷한 옷이 없을 때만 코디 조합을 세요.</div>")
+
+    # 4) 예산
+    remaining = budget["remaining"]
+    left = remaining - price if price is not None else None
+    if left is None:
+        money_big = "<div class='none'>가격 모름</div>"
+    elif left >= 0:
+        money_big = f"<div class='big'>{won(left)}</div><div class='sub'>사면 남는 예산</div>"
+    else:
+        money_big = f"<div class='big over'>{won(-left)} 부족</div><div class='sub'>사면 예산을 넘어요</div>"
+    money = (f"{money_big}<div style='margin-top:.55rem'>"
+             f"<div class='row'><span>가격</span><b>{won(price)}</b></div>"
+             f"<div class='row'><span>지금 남은 예산</span><b>{won(remaining)}</b></div></div>")
+
+    cells = [("비슷한 옷", similar), ("다른 점 (큰 차이)", differences),
+             ("코디 조합 수", outfits), ("예산", money)]
+    return "<div class='evi'>" + "".join(
+        f"<div class='cell'><div class='k'>{k}</div>{v}</div>" for k, v in cells) + "</div>"
+
+
+def result_card(result, closet, price, budget: dict, show_photos: bool = False) -> list[str]:
+    """결과 카드(판정 + 이유 한 문장) + 근거 칸. 근거 옷 번호(최대 3벌)를 돌려줌."""
+    title, tone = CARDS.get(result.verdict, CARDS["질문 필요"])
+    sentence = reason_sentence(result, closet, price, budget["remaining"])
+    st.markdown(
+        f"<div class='card {tone}'><div class='verdict'>{title}</div>"
+        f"<div class='reason'>{html.escape(sentence)}</div></div>",  # escape: 글자 속 <, > 를 안전하게
+        unsafe_allow_html=True)
+    st.markdown(evidence_html(result, closet, price, budget, show_photos), unsafe_allow_html=True)
+    return result.evidence_items[:3]
 
 
 def how_box(run, result) -> None:
@@ -609,7 +898,7 @@ def tags_box(s) -> None:
     if problems:
         return
 
-    if s.start_requested:  # "살까 말까?"를 눌렀음 → 내 가격·소재를 덮어쓰고 시작
+    if s.start_requested:  # "내 옷장과 비교하기"를 눌렀음 → 내 가격·소재를 덮어쓰고 시작
         s.start_requested = False
         merged, mine = apply_my_inputs(tags, *s.my_inputs)
         if all(is_blank(v) for v in merged.values()):
@@ -703,15 +992,24 @@ def image_path(item_id: str) -> Path:
     return CLOSET_IMAGES / f"{item_id}.png"
 
 
-def thumb(item, show_photo: bool, width: int, small: bool = False) -> None:
-    """누끼 사진이 있으면 사진, 없으면 이모지. (사진은 내 옷장에서만 보여 줌)"""
+@st.cache_data(show_spinner=False, max_entries=300)
+def photo_data(path: str, changed: float) -> str:
+    """누끼 사진 → 작은 그림(base64 WEBP, 투명 배경 유지). changed(수정 시각)가 바뀌면 새로 만듦."""
+    from PIL import Image
+    image = Image.open(path)
+    image.thumbnail((360, 360))
+    out = BytesIO()
+    image.convert("RGBA").save(out, format="WEBP", quality=85)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def photo_html(item, show_photo: bool) -> str:
+    """옷 사진 칸(HTML). 누끼 사진이 있으면 사진, 없으면 종류별 이모지. (사진은 내 옷장에서만 보여 줌)"""
     path = image_path(item.id)
     if show_photo and path.exists():
-        st.image(str(path), width=width)
-    else:
-        size = " small" if small else ""
-        st.markdown(f"<div class='emoji{size}'>{item_emoji(item.category, item.subtype)}</div>",
-                    unsafe_allow_html=True)
+        data = photo_data(str(path), path.stat().st_mtime)
+        return f"<div class='ph'><img src='data:image/webp;base64,{data}' alt=''></div>"
+    return f"<div class='ph'><span class='emo'>{item_emoji(item.category, item.subtype)}</span></div>"
 
 
 def save_item_image(item_id: str, raw: bytes) -> bool:
@@ -845,13 +1143,25 @@ def add_item_box(s, closet, path: Path) -> None:
             st.rerun()
 
 
+def item_chips(item) -> str:
+    """옷 태그 → 작은 칩들 (HTML). 빈칸은 'OO 모름'으로 보여 줌 (추측해서 채우지 않음)"""
+    chips = [item.color or "색 모름",
+             "·".join(item.seasons) if item.seasons else "계절 모름",
+             item.material or "소재 모름"]
+    html_chips = [f"<span class='chip'>{html.escape(c)}</span>" for c in chips]
+    wear = wear_phrase(item.wear_frequency)
+    if wear:
+        html_chips.append(f"<span class='chip rose'>{html.escape(wear)}</span>")
+    return f"<div class='chips'>{''.join(html_chips)}</div>"
+
+
 def item_card(item, closet, path: Path, editable: bool) -> None:
-    """옷 카드: 사진(또는 이모지), 번호, 종류, 색, 소재, 착용 빈도. 내 옷장이면 고치기·사진 바꾸기."""
-    with st.container(border=True):
-        thumb(item, editable, 110)
-        st.markdown(f"**{item.id}번** {item.subtype or '종류 모름'}")
-        st.caption(f"{item.color or '색 모름'} · {item.material or '소재 모름'}  \n"
-                   f"{wear_phrase(item.wear_frequency) or '착용 빈도 모름'}")
+    """옷 카드(쇼핑몰 상품 목록 모양): 사진(또는 이모지), 번호, 종류, 태그 칩. 내 옷장이면 고치기·사진 바꾸기."""
+    with st.container(key=f"item_{item.id}"):  # CSS가 [class*="st-key-item_"]로 카드 모양을 입힘
+        st.markdown(f"<div class='item'>{photo_html(item, editable)}"
+                    f"<div class='no'>No. {html.escape(item.id)}</div>"
+                    f"<div class='name'>{html.escape(item.subtype or '종류 모름')}</div>"
+                    f"{item_chips(item)}</div>", unsafe_allow_html=True)
         if not editable:
             return
         with st.popover("태그 고치기", width="stretch"):  # popover: 눌렀을 때 뜨는 작은 창
@@ -877,27 +1187,40 @@ def item_card(item, closet, path: Path, editable: bool) -> None:
 
 
 def closet_tab(s, closet, closet_name: str) -> None:
-    """내 옷장 탭: 칩 필터 + 옷 카드 그리드 (+ 내 옷장이면 고치기·추가)"""
+    """내 옷장 탭: 등록된 옷 개수 + 칩 필터 + 대분류별 사진 그리드 (+ 내 옷장이면 고치기·추가)"""
     editable = closet_name == MY_CLOSET
     path = CLOSETS[closet_name]
     if s.closet_notice:
         st.success(s.closet_notice)
         s.closet_notice = None
-    if not editable:
-        st.caption("테스트 옷장은 읽기 전용이에요. 고치려면 사이드바에서 '내 옷장'을 골라 주세요.")
     left, right = st.columns(2)
     # pills: 눌러서 켜고 끄는 칩 버튼. selection_mode="multi"면 여러 개를 고를 수 있음
     cats = left.pills("대분류", CATEGORIES, selection_mode="multi", key="filter_cat")
     seasons = right.pills("계절", SEASONS, selection_mode="multi", key="filter_season")
     items = [c for c in closet
              if (not cats or c.category in cats) and (not seasons or set(c.seasons) & set(seasons))]
-    st.caption(f"{len(items)}벌 보여요 (전체 {len(closet)}벌)")
+    shown = f"{len(items)}벌 보여요" if len(items) != len(closet) else ""
+    st.markdown(f"<div class='closet-head'><div><div class='eyebrow'>{html.escape(closet_name)}</div>"
+                f"<div class='count'>등록된 옷 <b>{len(closet)}</b>벌</div></div>"
+                f"<div class='shown'>{shown}</div></div>", unsafe_allow_html=True)
+    if not editable:
+        st.caption("테스트 옷장은 읽기 전용이고 사진 대신 이모지로 보여요. 고치려면 사이드바에서 '내 옷장'을 골라 주세요.")
     if editable:
         add_item_box(s, closet, path)
-    for row in range(0, len(items), 4):  # 4벌씩 한 줄
-        for col, item in zip(st.columns(4), items[row:row + 4]):
-            with col:
-                item_card(item, closet, path, editable)
+    if not items:
+        st.caption("고른 조건에 맞는 옷이 없어요.")
+    # 대분류별로 나눠 보여 줌 (표에 없는 대분류가 있으면 '기타'로)
+    groups = [(cat, [c for c in items if c.category == cat]) for cat in CATEGORIES]
+    groups.append(("기타", [c for c in items if c.category not in CATEGORIES]))
+    for cat, group in groups:
+        if not group:
+            continue
+        st.markdown(f"<div class='sec-title'>{cat}<span>{len(group)}벌</span></div>", unsafe_allow_html=True)
+        for row in range(0, len(group), 4):  # 4벌씩 한 줄
+            for col, item in zip(st.columns(4), group[row:row + 4]):
+                with col:
+                    item_card(item, closet, path, editable)
+
 
 
 # ─────────────────────────────────────────────
@@ -919,10 +1242,13 @@ def record_reason(record: dict, closets: dict) -> str:
 
 
 def log_tab() -> None:
-    """판정 기록 탭: 실사용 진행 바 + 옷장 필터 + 최신순 카드"""
+    """판정 기록 탭: 실사용 진행 막대 + 옷장 필터 + 최신순 카드 (상품 사진은 저장하지 않으므로 종류별 이모지)"""
     records = load_json(LOG_FILE, [])
     real = sum(1 for r in records if r.get("closet") == MY_CLOSET)  # 내 옷장 기록만 셈
-    st.progress(min(real, 10) / 10, text=f"실사용 {real} / 10")
+    st.markdown(f"<div class='realuse'><div class='top'><span>실사용 기록 (내 옷장)</span>"
+                f"<span><b>{real}</b> / 10</span></div>"
+                f"<div class='bar'><div class='fill' style='width:{min(real, 10) * 10}%'></div></div></div>",
+                unsafe_allow_html=True)
     which = st.radio("옷장", ["전체", "테스트 옷장", "내 옷장"], horizontal=True, key="log_filter",
                      label_visibility="collapsed")
     if which == "테스트 옷장":
@@ -933,16 +1259,24 @@ def log_tab() -> None:
         st.caption("아직 기록이 없어요. '살까 말까?' 탭에서 판정하면 여기에 쌓여요.")
         return
     closets = {name: load_closet(path) for name, path in CLOSETS.items()}
-    for r in sorted(records, key=lambda r: r.get("time", ""), reverse=True):  # 최신순
+    esc = html.escape
+    for n, r in enumerate(sorted(records, key=lambda r: r.get("time", ""), reverse=True)):  # 최신순
         text, tone = BADGES.get(r.get("verdict"), BADGES["질문 필요"])
-        when = r.get("time", "")[:16].replace("T", " ")
-        name = (r.get("tags") or {}).get("name") or "(상품명 없음)"
-        with st.container(border=True):
-            st.markdown(f"<span class='badge {tone}'>{text}</span> &nbsp; **{html.escape(name)}**",
-                        unsafe_allow_html=True)
-            st.caption(f"{when} · {'내 옷장' if r.get('closet') == MY_CLOSET else '테스트 옷장'} · "
-                       f"가격 {won(r.get('price_used'))}")
-            st.markdown(html.escape(record_reason(r, closets)))
+        when = r.get("time", "")[:16].replace("T", " ").replace("-", ".")  # 2026.12.20 01:49
+        tags = r.get("tags") or {}
+        name = tags.get("name") or "(상품명 없음)"
+        subtype = tags.get("subtype")
+        emoji = item_emoji(rules.guess_category(subtype), subtype)
+        where = "내 옷장" if r.get("closet") == MY_CLOSET else "테스트 옷장"
+        with st.container(key=f"rec_{n}"):  # CSS가 [class*="st-key-rec_"]로 카드 모양을 입힘
+            st.markdown(
+                f"<div class='rec'><div class='emo-box'>{emoji}</div><div class='body'>"
+                f"<div class='top'><span class='when'>{esc(when)}</span>"
+                f"<span class='badge {tone}'>{text}</span></div>"
+                f"<div class='name'>{esc(name)}</div>"
+                f"<div class='reason'>{esc(record_reason(r, closets))}</div>"
+                f"<div class='meta'>{where} · 가격 {won(r.get('price_used'))}"
+                f"{' · ' + esc(subtype) if subtype else ''}</div></div></div>", unsafe_allow_html=True)
             with st.expander("관찰 → 행동 → 이유"):
                 for i, step in enumerate(r.get("log", []), start=1):
                     st.markdown(f"**{i}. {step['action']}**\n- 관찰: {step['observation']}\n- 이유: {step['reason']}")
@@ -971,9 +1305,9 @@ def buy_tab(s, closet, budget: dict, closet_name: str) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="클로젯투미", page_icon="👗")
+    st.set_page_config(page_title="클로젯투미 · Closet To Me", page_icon="👗", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
-    st.title("클로젯투미")
+    st.markdown(BRAND, unsafe_allow_html=True)
     s = state()
     closet, budget, closet_name = sidebar(s)
     buy, wardrobe, history = st.tabs(["살까 말까?", "내 옷장", "판정 기록"])  # tabs: 탭 3개
