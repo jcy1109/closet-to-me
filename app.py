@@ -227,13 +227,24 @@ div.stButton > button[kind="primary"] p { font-size: 1.08rem; font-weight: 700; 
   padding-bottom: 0.45rem; border-bottom: 1px solid var(--line); }
 .sec-title span { color: var(--warmgray); font-weight: 500; font-size: 0.85rem; margin-left: 0.35rem; }
 [class*="st-key-item_"] { background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
-  padding: 0.65rem 0.65rem 0.8rem; box-shadow: var(--shadow); gap: 0.5rem; }
+  padding: 0.65rem 0.65rem 0.8rem; box-shadow: var(--shadow); gap: 0.45rem;
+  height: auto !important; overflow: visible !important; }
+/* 카드 안 내용물(사진·칩·버튼)이 줄어들어 겹치거나 잘리지 않게: 높이는 내용만큼, 줄이지 않기 */
+[class*="st-key-item_"] > div, [class*="st-key-item_"] [data-testid="stElementContainer"],
+[class*="st-key-item_"] [data-testid="stMarkdown"], [class*="st-key-item_"] [data-testid="stMarkdownContainer"] {
+  flex-shrink: 0 !important; height: auto !important; min-height: auto; overflow: visible !important; }
+/* 같은 줄 카드끼리 높이를 맞추지 않음 (각자 내용만큼) */
+.st-key-closet_grid [data-testid="stHorizontalBlock"] { align-items: flex-start; }
+.st-key-closet_grid [data-testid="stColumn"] { height: auto; }
 .item .ph { width: 100%; height: auto; aspect-ratio: 1 / 1; border-radius: 14px; border: none; }
 .item .ph .emo { font-size: 2.6rem; }
 .item .no { font-size: 0.74rem; color: var(--warmgray); margin-top: 0.6rem; }
 .item .name { font-size: 0.95rem; font-weight: 600; color: var(--text); margin: 0.1rem 0 0.45rem; line-height: 1.35; }
-.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.chip { font-size: 0.72rem; padding: 0.12rem 0.55rem; border-radius: 999px; background: var(--beige); color: var(--text-2); }
+.chips { display: flex; flex-wrap: wrap; row-gap: 0.35rem; column-gap: 0.3rem; }
+.chip { display: inline-block; font-size: 0.72rem; line-height: 1.45; padding: 0.12rem 0.55rem;
+  border-radius: 999px; background: var(--beige); color: var(--text-2); white-space: nowrap; }
+.item { padding-bottom: 0.2rem; }
+[class*="st-key-item_"] [data-testid="stPopover"] { margin-top: 0.2rem; }
 .chip.rose { background: var(--rose-soft); color: var(--rose-dark); }
 [class*="st-key-item_"] [data-testid="stPopover"] button { padding: 0.15rem 0.5rem; min-height: 0; }
 [class*="st-key-item_"] [data-testid="stPopover"] button p { font-size: 0.8rem; }
@@ -979,7 +990,7 @@ def item_emoji(category, subtype) -> str:
     text = subtype or ""
     if any(w in text for w in ("스커트", "원피스")):
         return "👗"
-    if category == "아우터" or any(w in text for w in ("재킷", "자켓", "코트", "패딩", "점퍼", "무스탕", "집업")):
+    if category == "아우터":  # 🧥는 대분류가 아우터인 옷에만. 후드집업·플리스 집업 같은 상의는 아래 상의 이모지
         return "🧥"
     if category == "하의" or any(w in text for w in ("바지", "팬츠", "청바지")):
         return "👖"
@@ -1212,14 +1223,15 @@ def closet_tab(s, closet, closet_name: str) -> None:
     # 대분류별로 나눠 보여 줌 (표에 없는 대분류가 있으면 '기타'로)
     groups = [(cat, [c for c in items if c.category == cat]) for cat in CATEGORIES]
     groups.append(("기타", [c for c in items if c.category not in CATEGORIES]))
-    for cat, group in groups:
-        if not group:
-            continue
-        st.markdown(f"<div class='sec-title'>{cat}<span>{len(group)}벌</span></div>", unsafe_allow_html=True)
-        for row in range(0, len(group), 4):  # 4벌씩 한 줄
-            for col, item in zip(st.columns(4), group[row:row + 4]):
-                with col:
-                    item_card(item, closet, path, editable)
+    with st.container(key="closet_grid"):  # CSS가 이 칸 안의 줄만 '높이 맞추지 않기'로 바꿈
+        for cat, group in groups:
+            if not group:
+                continue
+            st.markdown(f"<div class='sec-title'>{cat}<span>{len(group)}벌</span></div>", unsafe_allow_html=True)
+            for row in range(0, len(group), 4):  # 4벌씩 한 줄
+                for col, item in zip(st.columns(4), group[row:row + 4]):
+                    with col:
+                        item_card(item, closet, path, editable)
 
 
 
@@ -1266,7 +1278,8 @@ def log_tab() -> None:
         tags = r.get("tags") or {}
         name = tags.get("name") or "(상품명 없음)"
         subtype = tags.get("subtype")
-        emoji = item_emoji(rules.guess_category(subtype), subtype)
+        # 기록엔 대분류가 없으므로 세부 종류로 정함. "자켓"처럼 애매한 말은 애매한 종류 표(아우터·하의)를 먼저 봄
+        emoji = item_emoji(rules.ambiguous_category(subtype) or rules.guess_category(subtype), subtype)
         where = "내 옷장" if r.get("closet") == MY_CLOSET else "테스트 옷장"
         with st.container(key=f"rec_{n}"):  # CSS가 [class*="st-key-rec_"]로 카드 모양을 입힘
             st.markdown(
