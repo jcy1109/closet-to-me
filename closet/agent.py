@@ -144,11 +144,12 @@ class ClosetAgent:
                 return ASK, "비슷한 옷을 찾으려면 어떤 종류의 옷인지 알아야 함", ["subtype"]
             group, how = self._resolve(p)
             if group is None:
-                # 묶음 표에 없는 종류: '비슷한 옷 없음 → 추천'으로 가면 안 되므로 종류를 물음
+                # 묶음 표에 없는 종류: 먼저 종류를 한 번 물음 (바로 '비슷한 옷 없음'으로 가지 않게)
                 if notes.get("asked_subtype"):
-                    return DECIDE, f"{how}. 종류를 물었지만 여전히 묶음을 알 수 없어 판정하지 않음", Result(
-                        verdict="질문 필요", label="질문 필요",
-                        question=rules.QUESTIONS["subtype"], asked_fields=["subtype"])
+                    # 대답을 받았는데도 표에 없으면 → 내 옷장에 그런 종류가 없다는 뜻으로 보고,
+                    # '같은 대분류에 비슷한 옷 없음'으로 계속 판정합니다. (끝없이 묻지 않음)
+                    return FIND_SIMILAR, (f"{how}. 종류를 대답받았으므로, 같은 대분류에서 "
+                                          "비슷한 옷이 없는 것으로 보고 계속 판정함"), None
                 return ASK, f"{how}. 묶음을 모르면 비슷한 옷을 찾을 수 없으므로 추천하지 않고 종류를 물음", ["subtype"]
             reason = "예산 안이므로, 이미 비슷한 옷이 있는지 봐야 함"
             return FIND_SIMILAR, reason + (f" ({how})" if how else ""), None
@@ -175,7 +176,7 @@ class ClosetAgent:
                 # 근거는 '거의 같은 옷'만이 아니라 비슷한 옷 전체 (거의 같은 옷이 앞쪽)
                 return DECIDE, "큰 차이가 0개인 옷(같은 디자인)이 이미 있음", Result(
                     verdict="비추천", label="비추천 (거의 같은 옷 있음)", evidence_items=ids)
-            return DECIDE, "비슷한 옷은 있지만 큰 차이가 1개 있음 (소재·무늬·큰 디테일 중, 색은 따지지 않음)", Result(
+            return DECIDE, "비슷한 옷은 있지만 큰 차이가 1개 있음 (소재·무늬·큰 디테일·하의 기장·정반대 핏 중, 색은 따지지 않음)", Result(
                 verdict="보류", label="보류", evidence_items=ids)
 
         # 3-나) 비슷한 옷이 없음 → 코디 조합 세기 길
@@ -210,11 +211,15 @@ class ClosetAgent:
         if action == FIND_SIMILAR:
             notes["candidates"] = self._find_similar(p)
             if not notes["candidates"]:
-                group = self._resolve(p)[0] or p.subtype
+                group = self._resolve(p)[0]
+                if group is None:  # 대답받은 종류가 표에 없음
+                    category = rules.resolve_category(p.subtype, None)
+                    return f"'{p.subtype}'은(는) 종류 표에 없음 → {category}에서 비슷한 옷 없음으로 봄"
                 kind = rules.hood_kind(p.subtype, p.material, p.details) if group == "후드티" else None
                 return f"'{kind or group}' 종류에서 비슷한 옷 없음"
             desc = ", ".join(f"{c.id}번({c.color} {c.subtype})" for c in notes["candidates"])
-            return f"비슷한 옷 후보: {desc}"
+            # 아직 비교 전이므로 '비슷한 옷'이 아니라 '비교할 후보'라고 부릅니다.
+            return f"같은 종류라 비교할 후보: {desc}"
 
         if action == COMPARE:
             notes["comparison"] = self._compare(p, notes["candidates"])
@@ -277,7 +282,9 @@ class ClosetAgent:
                 continue
             if item.category != category:
                 continue
-            if group is None or rules.item_group(item.subtype, item.details) != group:
+            # 내 옷의 묶음도 상품과 같은 방법으로 정합니다. 그냥 "바지"처럼 애매한 종류는
+            # 디테일·소재 단어로 좁히고, 그래도 모르면 None (= 대분류만 아는 '애매한 하의')
+            if group is None or rules.resolve_group(item.subtype, item.details, item.material)[0] != group:
                 continue
             # 규칙 A: 같은 묶음이라도 더 잘게 나눈 종류가 다르면 뺍니다.
             # 예: 얇은 후드 티셔츠 vs 도톰한 스웻 후드티
@@ -301,7 +308,10 @@ class ClosetAgent:
                   + 한쪽에만 있는 큰 디테일(상품 쪽, 내 옷 쪽 모두 하나마다 1)
           (종류는 찾기 단계에서 이미 같은 것만 남겼으므로 여기서는 0)
           0개 → 거의 같은 옷,  1개 → 비슷하지만 다름,  2개 이상 → 다른 옷(후보에서 뺌)
-        색은 세지 않습니다. 작은 차이(크롭·패치·지퍼·기장 등)도 세지 않습니다.
+        + 하의 기장 차이(미니/미디/롱, 반바지/긴바지. 둘 다 알 때만 1)
+                  + 상의의 정반대 핏(슬림 ↔ 넉넉, 규칙 F-2, 1)
+        색은 세지 않습니다. 작은 차이(크롭·패치·지퍼, 상의·아우터의 기장 등)도 세지 않습니다.
+        규칙 F-1: 깊게 파인 넥라인(딥브이넥 등)은 큰 디테일의 '노출'로 셉니다.
         규칙 E: 그 종류에 원래 있는 큰 디테일(예: 무스탕의 퍼)은 세지 않고(E-1),
                 가죽 느낌 옷에서 진짜 가죽 vs 합성(PU·폴리) 소재 차이도 세지 않습니다(E-2).
         """
@@ -310,6 +320,8 @@ class ClosetAgent:
         p_pat = rules.pattern_set(p.color, p.details)
         p_big = rules.big_details_for(p.details, group)
         p_colors = rules.color_set(p.color)
+        category = rules.resolve_category(p.subtype, group)  # 상의/하의/아우터
+        p_len = rules.bottom_length(p.subtype, p.details)     # 하의 기장 (모르면 None)
         counts, lines = {}, []  # counts: 번호 → 큰 차이 개수
         color_diff = {}
         for c in candidates:
@@ -334,6 +346,16 @@ class ClosetAgent:
             # 다른 점은 양쪽에서 셉니다: 상품에만 있는 것 + 내 옷에만 있는 것
             diffs += [f"상품에만 있는 큰 디테일({w})" for w in p_big if w not in c_big]
             diffs += [f"내 옷에만 있는 큰 디테일({w})" for w in c_big if w not in p_big]
+            # 하의 기장 (규칙 B 보완): 둘 다 기장을 알 때만, 다르면 큰 차이 1개
+            if category == "하의":
+                c_len = rules.bottom_length(c.subtype, c.details)
+                if p_len and c_len and p_len != c_len:
+                    diffs.append(f"기장({p_len} vs {c_len})")
+            # 규칙 F-2: 상의의 정반대 핏 (슬림 ↔ 넉넉)
+            if category == "상의":
+                fit_gap = rules.opposite_fit(p.details, c.details)
+                if fit_gap:
+                    diffs.append(f"핏({fit_gap})")
             counts[c.id] = len(diffs)
             color_diff[c.id] = not (p_colors & rules.color_set(c.color))
             verdict = {0: "거의 같음", 1: "비슷하지만 다름"}.get(len(diffs), "다른 옷 → 뺌")

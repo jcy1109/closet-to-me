@@ -284,6 +284,20 @@ def describe_item(item) -> str:
     return f"{item.id}번 {words}" + (f" ({wear})" if wear else "")
 
 
+def removed_items(result) -> list[str]:
+    """세부 비교에서 '다른 옷'으로 뺀 내 옷 번호들. 비교를 안 했으면 빈 목록.
+
+    세부 비교 결과는 다음 단계의 관찰에 "37번: 큰 차이 2개 [...] → 다른 옷 → 뺌 / …"처럼 적혀 있습니다.
+    """
+    removed = []
+    for step in result.log:
+        for line in step.observation.split(" / "):  # 옷 한 벌마다 " / "로 나뉘어 있음
+            found = re.match(r"(\d+)번: 큰 차이 \d+개.*→ 다른 옷 → 뺌", line)
+            if found:
+                removed.append(found.group(1))
+    return removed
+
+
 def reason_sentence(result, closet, price, remaining: int) -> str:
     """결과 카드의 이유 한 문장. 결정 기록을 템플릿에 넣어 만듭니다. (AI 호출 없음)"""
     by_id = {c.id: c for c in closet}
@@ -301,8 +315,10 @@ def reason_sentence(result, closet, price, remaining: int) -> str:
         return f"비슷하지만 조금 다른 옷이 있어요: {describe_item(first)}{diff}"
     if result.verdict == "추천":
         found = re.search(r"(\d+)가지 조합 가능", result.log[-1].reason)
-        looked = "비슷해 보이는 옷은 있었지만 자세히 보니 다른 옷이고" if any(
-            s.action == "세부 비교" for s in result.log) else "옷장에 비슷한 옷이 없고"
+        removed = removed_items(result)
+        # 비교해서 뺀 옷은 '비슷한 옷'이라고 부르지 않고 '비교했지만 다른 옷'이라고 구분합니다.
+        looked = (f"{', '.join(i + '번' for i in removed)} 옷과 비교했지만 다른 옷이고"
+                  if removed else "옷장에 비슷한 옷이 없고")
         if found:
             return f"{looked}, 내 옷과 {found.group(1)}가지로 같이 입을 수 있어요."
         return f"{looked}, 예산 안이에요."
@@ -635,18 +651,26 @@ def save_record(s, result, price, top, budget: dict, closet_name: str, closet) -
 # ─────────────────────────────────────────────
 def steps_line(result, n_questions: int) -> str:
     """결정 기록 → 짧은 한 줄. 예: "예산 ✓ → 비슷한 옷 1벌 → 세부 비교 → 판정"
+    세부 비교에서 모두 뺐으면 "비교했지만 다른 옷 1벌"로 씁니다. (비슷한 옷이라고 부르지 않음)
 
     각 행동의 결과는 '다음 단계의 관찰'에 적혀 있으므로 하나씩 밀어서 짝지어 읽습니다.
     질문이 있었으면 처음 질문한 자리에 "질문 N번"을 넣습니다. (쿠폰 질문은 맨 앞)
     """
     parts, asked_at = [], None
+    removed = removed_items(result)
     after = [step.observation for step in result.log[1:]] + [""]
     for step, seen in zip(result.log, after):
         if step.action == "예산 확인":
             parts.append("예산 ✓" if "예산 안" in seen else "예산 초과")
         elif step.action == "옷장에서 비슷한 옷 찾기":
             count = len(re.findall(r"\d+번\(", seen)) if "후보" in seen else 0
-            parts.append(f"비슷한 옷 {count}벌")
+            gone = len(removed)  # 세부 비교에서 뺀 옷 수
+            if gone and gone == count:    # 전부 뺌 → 비슷한 옷이라고 부르지 않음
+                parts.append(f"비교했지만 다른 옷 {gone}벌")
+            elif gone:                    # 일부만 뺌
+                parts.append(f"비슷한 옷 {count - gone}벌 (다른 옷 {gone}벌 뺌)")
+            else:
+                parts.append(f"비슷한 옷 {count}벌")
         elif step.action == "세부 비교":
             parts.append("세부 비교")
         elif step.action == "나에게 질문" and asked_at is None:
