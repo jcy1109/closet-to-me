@@ -40,3 +40,6 @@ data/closet_images_rembg/
 
 # 실사용 10개 판정 기록 보존본 (규칙 고치기 전 v1, 개인정보라 커밋 금지)
 data/decisions_log_realuse_v1.json
+
+# Windows에서 받은 파일에 붙는 표시 파일 (커밋 금지)
+*:Zone.Identifier
